@@ -1,0 +1,3329 @@
+/* Lingua 20261130-121931 — собранный файл. Не редактируй: исходники лежат в папке js/ */
+
+/* ===== js/core.js ===== */
+/* Lingua · core — состояние, хранилище, утилиты и общие элементы интерфейса */
+(function () {
+  'use strict';
+  const L = (window.L = window.L || {});
+  L.views = {};
+
+  /* ---------- Языки ---------- */
+  L.LANGS = {
+    ru: { short: 'RU', name: 'Русский', en: 'Russian', gen: 'русского', prep: 'русском', tts: 'ru-RU' },
+    de: { short: 'DE', name: 'Немецкий', en: 'German', gen: 'немецкого', prep: 'немецком', tts: 'de-DE' },
+    en: { short: 'EN', name: 'Английский', en: 'English', gen: 'английского', prep: 'английском', tts: 'en-US' },
+    pl: { short: 'PL', name: 'Польский', en: 'Polish', gen: 'польского', prep: 'польском', tts: 'pl-PL' },
+  };
+  L.ALL = ['ru', 'de', 'en', 'pl'];
+  L.LEARN = ['de', 'en', 'pl'];
+  L.LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1'];
+
+  /* ---------- Мелочи ---------- */
+  L.uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  L.esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  L.plural = (n, f) => {
+    const a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return f[2];
+    if (b > 1 && b < 5) return f[1];
+    if (b === 1) return f[0];
+    return f[2];
+  };
+  L.sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  L.$ = (sel, root) => (root || document).querySelector(sel);
+  L.$$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  /* ---------- Даты (ключ дня — местное время, ГГГГ-ММ-ДД) ---------- */
+  L.dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  L.today = () => L.dayKey(new Date());
+  L.addDays = (key, n) => {
+    const [y, m, d] = key.split('-').map(Number);
+    return L.dayKey(new Date(y, m - 1, d + n));
+  };
+  L.fmtDate = (iso) => {
+    try { return new Date(iso).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' }); } catch (e) { return ''; }
+  };
+  L.fmtIn = (days) => {
+    if (days <= 0) return 'сегодня';
+    if (days === 1) return 'завтра';
+    if (days < 7) return `через ${days} ${L.plural(days, ['день', 'дня', 'дней'])}`;
+    if (days < 30) return `через ${Math.round(days / 7)} нед.`;
+    if (days < 365) return `через ${Math.round(days / 30)} мес.`;
+    return 'через год';
+  };
+  L.daysUntil = (key) => {
+    const [y, m, d] = key.split('-').map(Number);
+    const [ty, tm, td] = L.today().split('-').map(Number);
+    return Math.round((new Date(y, m - 1, d) - new Date(ty, tm - 1, td)) / 864e5);
+  };
+
+  /* ---------- Текст ---------- */
+  L.normText = (s) => String(s || '').toLowerCase().replace(/[.!?…,;:"'«»„“”()[\]]+/g, ' ').replace(/\s+/g, ' ').trim();
+  L.cleanT = (t) => {
+    const o = {};
+    L.ALL.forEach((l) => { o[l] = t && typeof t[l] === 'string' ? t[l].trim() : ''; });
+    return o;
+  };
+  L.cleanTags = (tags) => [...new Set((Array.isArray(tags) ? tags : String(tags || '').split(','))
+    .map((s) => String(s).trim().replace(/^#/, '').toLowerCase())
+    .filter(Boolean))];
+
+  /* ---------- Хранилище: localStorage этого браузера ---------- */
+  const PREFIX = 'lingua.';
+  L.PREFIX = PREFIX;
+  L.load = function (key, def) {
+    try {
+      const raw = localStorage.getItem(PREFIX + key);
+      return raw ? JSON.parse(raw) : def;
+    } catch (e) {
+      console.warn('Lingua: не прочитал', key, e);
+      return def;
+    }
+  };
+  L.store = function (key, val) {
+    try {
+      localStorage.setItem(PREFIX + key, JSON.stringify(val));
+      return true;
+    } catch (e) {
+      console.error(e);
+      L.toast('Не получилось сохранить: память браузера переполнена. Скачай резервную копию (Настройки → Данные) и очисти старые чаты.', 'error', 9000);
+      return false;
+    }
+  };
+
+  const DEFAULT_SETTINGS = {
+    provider: 'gemini',
+    geminiKey: '',
+    geminiModel: '',
+    geminiModels: [],
+    openaiKey: '',
+    openaiModel: '',
+    openaiModels: [],
+    translateEngine: 'auto', // auto | ai | browser
+    trSource: 'auto',
+    trTargets: { ru: true, de: true, en: true, pl: true },
+    levels: { de: 'B1', en: 'B2', pl: 'A1' },
+    learn: { de: true, en: true, pl: true },
+    voices: { ru: '', de: '', en: '', pl: '' },
+    enVariant: 'en-US',
+    rate: 0.95,
+    autoSpeak: true,
+    newPerDay: 15,
+    theme: 'dark', // dark | light | auto
+    tutorLang: 'pl',
+    prefsUpdated: '', // когда менялись уровни/языки — для синхронизации между устройствами
+  };
+  const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+  function merge(def, val) {
+    if (!isObj(def)) return val === undefined ? def : val;
+    const v = isObj(val) ? val : {};
+    const out = {};
+    for (const k of new Set([...Object.keys(def), ...Object.keys(v)])) {
+      out[k] = isObj(def[k]) ? merge(def[k], v[k]) : (v[k] === undefined ? def[k] : v[k]);
+    }
+    return out;
+  }
+  L.merge = merge;
+
+  L.state = {
+    settings: merge(DEFAULT_SETTINGS, L.load('settings', {})),
+    notes: L.load('notes', []),
+    chats: merge({ de: [], en: [], pl: [] }, L.load('chats', {})),
+    stats: merge({ days: {} }, L.load('stats', {})),
+    history: L.load('history', []),
+    deleted: L.load('deleted', {}), // id удалённой записи → когда удалена (чтобы она не «воскресла» при синхронизации)
+    chatCleared: L.load('chatCleared', {}), // язык → когда очищен чат
+  };
+  L.state.notes = (Array.isArray(L.state.notes) ? L.state.notes : [])
+    .filter((n) => n && n.id)
+    .map((n) => Object.assign({ note: '', tags: [], src: 'manual', srs: {}, created: new Date().toISOString() }, n, { t: L.cleanT(n.t) }));
+  if (!Array.isArray(L.state.history)) L.state.history = [];
+  L.LEARN.forEach((l) => { if (!Array.isArray(L.state.chats[l])) L.state.chats[l] = []; });
+
+  /* ---------- События ---------- */
+  const listeners = {};
+  L.on = (evt, fn) => { (listeners[evt] = listeners[evt] || []).push(fn); };
+  L.emit = (evt, data) => {
+    (listeners[evt] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error(e); } });
+  };
+
+  L.saveSettings = () => L.store('settings', L.state.settings);
+  L.saveNotes = () => { L.store('notes', L.state.notes); L.store('deleted', L.state.deleted); L.emit('notes'); };
+  L.saveChats = () => { L.store('chats', L.state.chats); L.store('chatCleared', L.state.chatCleared); L.emit('chats'); };
+  L.saveStats = () => L.store('stats', L.state.stats);
+  L.saveHistory = () => L.store('history', L.state.history);
+  /* уровни, языки и «новых в день» — общие для всех устройств */
+  L.touchPrefs = () => {
+    L.state.settings.prefsUpdated = new Date().toISOString();
+    L.saveSettings();
+    L.emit('prefs');
+  };
+
+  /* ---------- Записи блокнота ---------- */
+  L.noteById = (id) => L.state.notes.find((n) => n.id === id);
+  L.noteLangs = (n) => L.ALL.filter((l) => n.t && n.t[l]);
+  L.needLangs = () => ['ru'].concat(L.LEARN.filter((l) => L.state.settings.learn[l]));
+  L.addNote = function ({ t, note = '', tags = [], src = 'manual', created } = {}) {
+    const now = new Date().toISOString();
+    const n = { id: L.uid(), created: created || now, updated: now, t: L.cleanT(t), note: String(note || '').trim(), tags: L.cleanTags(tags), src, srs: {} };
+    L.state.notes.unshift(n);
+    L.bump('added');
+    L.saveNotes();
+    return n;
+  };
+  L.updateNote = function (id, patch) {
+    const n = L.noteById(id);
+    if (!n) return null;
+    if (patch.t) n.t = L.cleanT(Object.assign({}, n.t, patch.t));
+    if ('note' in patch) n.note = String(patch.note || '').trim();
+    if ('tags' in patch) n.tags = L.cleanTags(patch.tags);
+    n.updated = new Date().toISOString();
+    L.saveNotes();
+    return n;
+  };
+  L.deleteNote = function (id) {
+    const i = L.state.notes.findIndex((n) => n.id === id);
+    if (i < 0) return null;
+    const [n] = L.state.notes.splice(i, 1);
+    L.state.deleted[id] = new Date().toISOString();
+    L.saveNotes();
+    return n;
+  };
+  L.restoreNote = (n) => {
+    if (!n || L.noteById(n.id)) return;
+    delete L.state.deleted[n.id];
+    n.updated = new Date().toISOString();
+    L.state.notes.unshift(n);
+    L.saveNotes();
+  };
+  L.textIndex = () => {
+    const set = new Set();
+    for (const n of L.state.notes) for (const l of L.ALL) if (n.t[l]) set.add(L.normText(n.t[l]));
+    return set;
+  };
+
+  /* ---------- Статистика и серия дней ---------- */
+  L.bump = function (field, n = 1) {
+    const k = L.today();
+    const days = L.state.stats.days;
+    const d = days[k] || (days[k] = {});
+    d[field] = (d[field] || 0) + n;
+    L.saveStats();
+    L.emit('stats');
+  };
+  L.dayActive = (k) => {
+    const d = L.state.stats.days[k];
+    return !!d && ((d.reviews || 0) + (d.added || 0) + (d.tutor || 0) + (d.translated || 0)) > 0;
+  };
+  L.streak = function () {
+    let k = L.today(), s = 0;
+    if (!L.dayActive(k)) k = L.addDays(k, -1);
+    while (L.dayActive(k)) { s++; k = L.addDays(k, -1); }
+    return s;
+  };
+
+  /* ---------- Определение языка строки (без интернета) ---------- */
+  const STOP = {
+    de: 'ich du er sie es wir ihr und oder aber nicht kein keine keinen ist sind bin bist war waren habe hast hat haben hatte der die das den dem des ein eine einen einem einer mit von zu zum zur auf für dass wenn auch noch schon sehr wird werden wurde kann können muss müssen soll sollte sich mich dich mir dir uns euch wie was wer wo warum heute immer nie jetzt hier dort gut viel mehr man doch mal gern gerne bitte danke weil denn als im ins am vom beim aus nach bei über unter vor ohne gegen um dann also nur alles nichts etwas zeit jahr tag lange',
+    en: "i you he she we they the a an and or but not no is are am was were be been being have has had do does did to of in on at for that this these those with if will would can could should my your his her our their its it's don't i'm what who where when why how there here very just about from up out so than then too also all some any more most",
+    pl: 'nie jest się że na z w o do jak co tak mam ale czy dla bardzo jestem jesteś jego jej ten ta te tego tej mój moja moje twój twoja już tylko też może można trzeba był była było są być mamy macie mają ja ty ona ono my wy oni one mi mnie ci cię tu tam gdzie kiedy dlaczego dobrze dziękuję proszę od po przez przy za bez nad pod przed między który która które ich nam wam im',
+  };
+  const STOPSET = {};
+  Object.keys(STOP).forEach((l) => { STOPSET[l] = new Set(STOP[l].split(/\s+/)); });
+
+  L.detectLang = function (text) {
+    const s = String(text || '');
+    const cyr = (s.match(/\p{Script=Cyrillic}/gu) || []).length;
+    const lat = (s.match(/\p{Script=Latin}/gu) || []).length;
+    if (cyr > lat || (!cyr && !lat)) return 'ru';
+    if (/[ąćęłńóśźż]/i.test(s)) return 'pl';
+    if (/[äöüß]/i.test(s)) return 'de';
+    const words = s.toLowerCase().match(/[\p{L}']+/gu) || [];
+    const score = { en: 0, de: 0, pl: 0 };
+    for (const w of words) {
+      for (const l of ['en', 'de', 'pl']) if (STOPSET[l].has(w)) score[l]++;
+      // типичные буквосочетания — помогают с одиночными словами без диакритики
+      if (/(rz|cz|dz|(?<![cs])sz|anie$|enie$|owa$|owy$|ych$)/.test(w)) score.pl += 0.6;
+      if (/(sch|tz|ung$|keit$|heit$|lich$|chen$)/.test(w)) score.de += 0.6;
+      if (/(^th|^wh|ing$|ght|tion$|ly$)/.test(w)) score.en += 0.6;
+    }
+    // немецкие существительные с большой буквы посреди предложения
+    score.de += (s.match(/(?<=[\p{Ll},;]\s+)\p{Lu}\p{Ll}+/gu) || []).length * 0.5;
+    let best = 'en', top = 0;
+    for (const l of ['en', 'de', 'pl']) if (score[l] > top) { best = l; top = score[l]; }
+    return best;
+  };
+
+  /* Быстрая запись: каждая строка — свой язык; «слово — перевод» делится на две */
+  L.parseCapture = function (text) {
+    const t = {};
+    const add = (l, s) => { t[l] = t[l] ? t[l] + '\n' + s : s; };
+    const lines = String(text || '').split(/\r?\n/)
+      .map((s) => s.replace(/^[\s.•·>*]+(?=\S)/, '').trim())
+      .filter(Boolean);
+    for (const line of lines) {
+      const parts = line.split(/\s+[—–=-]\s+|\t+/).map((p) => p.trim());
+      if (parts.length === 2 && parts[0] && parts[1]) {
+        const a = L.detectLang(parts[0]), b = L.detectLang(parts[1]);
+        if (a !== b) { add(a, parts[0]); add(b, parts[1]); continue; }
+      }
+      add(L.detectLang(line), line);
+    }
+    return { t, langs: L.ALL.filter((l) => t[l]) };
+  };
+
+  /* ---------- Сравнение ответа в карточках ---------- */
+  L.compareAnswer = function (user, correct) {
+    const norm = (w) => String(w).toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+    const loose = (w) => norm(w).normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l').replace(/ß/g, 'ss');
+    const C = String(correct).split(/\s+/).filter(Boolean);
+    const U = String(user).split(/\s+/).map(norm).filter(Boolean);
+    const Cn = C.map(norm);
+    const n = C.length, m = U.length;
+    const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = Cn[i] && Cn[i] === U[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const status = new Array(n).fill('miss');
+    const used = new Array(m).fill(false);
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (Cn[i] && Cn[i] === U[j]) { status[i] = 'ok'; used[j] = true; i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+      else j++;
+    }
+    let near = 0;
+    for (let a = 0; a < n; a++) {
+      if (!Cn[a]) { status[a] = 'ok'; continue; }
+      if (status[a] !== 'miss') continue;
+      const la = loose(C[a]);
+      const b = U.findIndex((u, k) => !used[k] && la && loose(u) === la);
+      if (b >= 0) { status[a] = 'near'; used[b] = true; near++; }
+    }
+    const total = Cn.filter(Boolean).length || 1;
+    const ok = status.filter((s, k) => Cn[k] && s === 'ok').length;
+    const extra = used.filter((x) => !x).length;
+    const score = Math.max(0, Math.min(100, Math.round((100 * (ok + near * 0.5)) / (total + extra * 0.5))));
+    const html = C.map((w, k) => `<span class="w-${status[k]}">${L.esc(w)}</span>`).join(' ');
+    return { score, html, near, perfect: ok === total && extra === 0 };
+  };
+
+  /* ---------- Маленький безопасный Markdown для ответов ИИ ---------- */
+  function inline(s) {
+    s = L.esc(s);
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/__(.+?)__/g, '<strong>$1</strong>');
+    s = s.replace(/(^|[\s(>«])\*(?!\s)([^*]+?)\*(?![\w*])/g, '$1<em>$2</em>');
+    s = s.replace(/(^|[\s(>«])_(?!\s)([^_]+?)_(?![\w_])/g, '$1<em>$2</em>');
+    s = s.replace(/~~(.+?)~~/g, '<del>$1</del>');
+    return s;
+  }
+  const MD_LIST = /^\s*([-*+•]|\d+[.)])\s+/;
+  const MD_OL = /^\s*\d+[.)]\s+/;
+  const MD_TABLE = /^\s*\|.*\|\s*$/;
+  const MD_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+  const MD_HR = /^\s*([-*_])(\s*\1){2,}\s*$/;
+  const mdStart = (l) => /^```/.test(l) || /^#{1,6}\s/.test(l) || MD_LIST.test(l) || MD_TABLE.test(l) || /^\s*>/.test(l) || MD_HR.test(l);
+  L.md = function (src) {
+    const lines = String(src || '').replace(/\r/g, '').split('\n');
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      if (/^```/.test(line)) {
+        const buf = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+        i++;
+        out.push(`<pre><code>${L.esc(buf.join('\n'))}</code></pre>`);
+        continue;
+      }
+      const h = line.match(/^(#{1,6})\s+(.*)$/);
+      if (h) { const lv = Math.min(5, h[1].length + 2); out.push(`<h${lv}>${inline(h[2])}</h${lv}>`); i++; continue; }
+      if (MD_HR.test(line)) { out.push('<hr>'); i++; continue; }
+      if (MD_TABLE.test(line)) {
+        const rows = [];
+        while (i < lines.length && MD_TABLE.test(lines[i])) rows.push(lines[i++]);
+        const head = rows.length > 1 && MD_SEP.test(rows[1]);
+        const cells = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+        let t = '<div class="table-wrap"><table>';
+        rows.forEach((r, k) => {
+          if (MD_SEP.test(r)) return;
+          const tag = head && k === 0 ? 'th' : 'td';
+          t += '<tr>' + cells(r).map((c) => `<${tag}>${inline(c)}</${tag}>`).join('') + '</tr>';
+        });
+        out.push(t + '</table></div>');
+        continue;
+      }
+      if (/^\s*>/.test(line)) {
+        const buf = [];
+        while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, ''));
+        out.push(`<blockquote>${L.md(buf.join('\n'))}</blockquote>`);
+        continue;
+      }
+      if (MD_LIST.test(line)) {
+        const ordered = MD_OL.test(line);
+        const start = ordered ? parseInt(line.trim(), 10) || 1 : 1;
+        const items = [];
+        while (i < lines.length && MD_LIST.test(lines[i]) && MD_OL.test(lines[i]) === ordered) {
+          const parts = [lines[i].replace(MD_LIST, '')];
+          i++;
+          while (i < lines.length && lines[i].trim() && !mdStart(lines[i])) parts.push(lines[i++].trim());
+          items.push(parts.map(inline).join('<br>'));
+        }
+        const lis = items.map((x) => `<li>${x}</li>`).join('');
+        out.push(ordered ? `<ol${start > 1 ? ` start="${start}"` : ''}>${lis}</ol>` : `<ul>${lis}</ul>`);
+        continue;
+      }
+      const buf = [line];
+      i++;
+      while (i < lines.length && lines[i].trim() && !mdStart(lines[i])) buf.push(lines[i++]);
+      out.push(`<p>${buf.map(inline).join('<br>')}</p>`);
+    }
+    return out.join('');
+  };
+  L.stripMd = (s) => String(s || '').replace(/\*\*|__|`|~~/g, '').replace(/^#{1,6}\s+/gm, '').trim();
+
+  /* ---------- Иконки (свои, без внешних библиотек) ---------- */
+  const ICONS = {
+    home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>',
+    translate: '<path d="M4 5h9"/><path d="M8.5 3v2"/><path d="M11 5c-.8 3.6-3.2 6.6-6.5 8.2"/><path d="M6.5 8.5c1.2 2 2.8 3.6 4.8 4.6"/><path d="m13 21 4.5-10L22 21"/><path d="M14.6 17.5h5.8"/>',
+    notes: '<path d="M6 3h11a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6"/><path d="M6 3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2"/><path d="M9.5 8h6M9.5 12h6M9.5 16h3.5"/>',
+    cards: '<rect x="3" y="7" width="13" height="14" rx="2"/><path d="M8 3h11a2 2 0 0 1 2 2v12"/>',
+    chat: '<path d="M20 12a8 8 0 0 1-11.7 7.1L4 20.5l1.4-4.1A8 8 0 1 1 20 12z"/>',
+    settings: '<path d="M4 7h9"/><path d="M17 7h3"/><circle cx="15" cy="7" r="2"/><path d="M4 17h3"/><path d="M11 17h9"/><circle cx="9" cy="17" r="2"/>',
+    speaker: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6"/><path d="M18.5 6.5a8 8 0 0 1 0 11"/>',
+    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+    star: '<path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/>',
+    trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7"/>',
+    edit: '<path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14 8 3 3"/>',
+    send: '<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>',
+    stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
+    sparkles: '<path d="M12 3.5 13.9 8l4.6 1.9-4.6 1.9L12 16.3l-1.9-4.5L5.5 9.9 10.1 8z"/><path d="m18.5 15.5.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+    upload: '<path d="M12 15V4"/><path d="m7 8.5 5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/>',
+    download: '<path d="M12 4v11"/><path d="m7 10.5 5 5 5-5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/>',
+    external: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>',
+    flame: '<path d="M12 21c-3.9 0-7-2.8-7-6.6 0-2.7 1.6-4.6 3.2-6.2.4 1.6 1.3 2.6 2.4 3 0-3.4 1.6-6.4 4.4-8.2-.4 2.7.7 4.6 2.2 6.3 1.2 1.4 1.8 3 1.8 5 0 3.9-3.1 6.7-7 6.7z"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9"/><path d="m16 7 3 3"/>',
+    bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
+  };
+  L.icon = (name, size = 18) =>
+    `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+  L.badge = (l) => (L.LANGS[l] ? `<span class="lb lb-${l}" title="${L.LANGS[l].name}">${L.LANGS[l].short}</span>` : '');
+
+  /* ---------- Уведомления ---------- */
+  L.toast = function (msg, type = 'info', ms = 3500, action) {
+    const root = document.getElementById('toasts');
+    if (!root) return;
+    const el = document.createElement('div');
+    el.className = 'toast ' + type;
+    el.setAttribute('role', type === 'error' ? 'alert' : 'status');
+    el.innerHTML = `<span>${L.esc(msg)}</span>`;
+    if (action) {
+      const b = document.createElement('button');
+      b.className = 'toast-btn';
+      b.textContent = action.label;
+      b.onclick = () => { el.remove(); action.onClick(); };
+      el.appendChild(b);
+    }
+    root.appendChild(el);
+    while (root.children.length > 4) root.firstElementChild.remove();
+    setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, ms);
+  };
+
+  /* ---------- Окна ---------- */
+  L.modal = function ({ title, body, actions = [], wide = false, onClose } = {}) {
+    const root = document.getElementById('modalRoot');
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-backdrop';
+    wrap.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${L.esc(title)}">
+      <header class="modal-head"><h3>${L.esc(title)}</h3><button type="button" class="icon-btn" data-close aria-label="Закрыть">${L.icon('x')}</button></header>
+      <div class="modal-body"></div>
+      <footer class="modal-foot"></footer>
+    </div>`;
+    const bodyEl = wrap.querySelector('.modal-body');
+    if (typeof body === 'string') bodyEl.innerHTML = body;
+    else if (body) bodyEl.appendChild(body);
+    const foot = wrap.querySelector('.modal-foot');
+    let closed = false;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && root.lastElementChild === wrap) { e.stopPropagation(); close(); }
+    };
+    function close() {
+      if (closed) return;
+      closed = true;
+      wrap.remove();
+      document.removeEventListener('keydown', onKey, true);
+      if (onClose) onClose();
+    }
+    actions.forEach((a) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn ' + (a.kind || 'ghost');
+      b.innerHTML = a.html || L.esc(a.label);
+      b.onclick = async () => {
+        const r = a.onClick ? await a.onClick({ close, body: bodyEl, button: b }) : undefined;
+        if (r !== false && !a.keepOpen) close();
+      };
+      foot.appendChild(b);
+    });
+    if (!actions.length) foot.remove();
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(); });
+    wrap.querySelector('[data-close]').onclick = close;
+    document.addEventListener('keydown', onKey, true);
+    root.appendChild(wrap);
+    setTimeout(() => {
+      const f = bodyEl.querySelector('[autofocus], textarea, input:not([type=checkbox]):not([type=file]), select');
+      if (f) f.focus();
+    }, 30);
+    return { close, el: wrap, body: bodyEl, foot };
+  };
+
+  L.confirm = (text, { ok = 'Да', danger = false, title = 'Подтверди' } = {}) =>
+    new Promise((resolve) => {
+      let done = false;
+      L.modal({
+        title,
+        body: `<p>${L.esc(text)}</p>`,
+        actions: [
+          { label: 'Отмена', onClick: () => { done = true; resolve(false); } },
+          { label: ok, kind: danger ? 'danger' : 'primary', onClick: () => { done = true; resolve(true); } },
+        ],
+        onClose: () => { if (!done) resolve(false); },
+      });
+    });
+
+  /* ---------- Буфер обмена, файлы, поля ---------- */
+  L.copy = async function (text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (x) { /* ничего */ }
+      ta.remove();
+    }
+    L.toast('Скопировано', 'ok', 1500);
+  };
+  L.download = function (name, text, type = 'application/json') {
+    const blob = new Blob([text], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  };
+  L.autosize = (ta) => {
+    const fit = () => {
+      ta.style.height = 'auto';
+      const max = parseInt(getComputedStyle(ta).maxHeight, 10) || 9999;
+      ta.style.height = Math.min(ta.scrollHeight + 2, max) + 'px';
+    };
+    ta.addEventListener('input', fit);
+    requestAnimationFrame(fit);
+    return fit;
+  };
+  L.finePointer = () => window.matchMedia && matchMedia('(pointer: fine)').matches;
+})();
+
+/* ===== js/ai.js ===== */
+/* Lingua · ИИ: Gemini (бесплатный ключ) и OpenAI (платный API), плюс встроенный переводчик браузера.
+   Ключи хранятся только в localStorage этого браузера и отправляются только в Google / OpenAI. */
+(function () {
+  'use strict';
+  const L = window.L;
+  const S = () => L.state.settings;
+  const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
+  const OPENAI = 'https://api.openai.com/v1';
+
+  const ai = (L.ai = {});
+  ai.name = (p) => ((p || S().provider) === 'openai' ? 'OpenAI' : 'Gemini');
+  ai.ready = () => {
+    const s = S();
+    return s.provider === 'openai' ? !!s.openaiKey : !!s.geminiKey;
+  };
+  ai.model = (p) => {
+    const s = S();
+    return (p || s.provider) === 'openai' ? s.openaiModel || 'gpt-5-mini' : s.geminiModel || 'gemini-flash-lite-latest';
+  };
+
+  /* ---------- Понятные ошибки ---------- */
+  function friendly(status, msg, provider) {
+    const P = ai.name(provider);
+    const m = String(msg || '').toLowerCase();
+    if (m.includes('location is not supported') || m.includes('user location')) {
+      return `${P} не работает для твоего региона с этим ключом. Можно подключить OpenAI (Настройки).`;
+    }
+    if (provider === 'openai' && (m.includes('insufficient_quota') || m.includes('exceeded your current quota') || m.includes('billing'))) {
+      return 'На счёте OpenAI нет денег (или он ещё не пополнен). Пополни: platform.openai.com → Billing.';
+    }
+    if (status === 429 || m.includes('resource_exhausted') || m.includes('quota') || m.includes('rate limit')) {
+      return provider === 'openai'
+        ? 'Слишком много запросов подряд к OpenAI. Подожди минуту и попробуй снова.'
+        : 'Лимит бесплатных запросов Gemini исчерпан. Подожди минуту; если кончился дневной лимит — он обнулится в 9:00 по Германии.'
+          + (/lite/i.test(ai.model('gemini')) ? '' : ' В Настройках можно выбрать модель Flash-Lite — у неё лимит обычно больше.');
+    }
+    if (m.includes('api key not valid') || m.includes('api_key_invalid')) return 'Ключ Gemini не подходит. Скопируй его заново целиком (Настройки).';
+    if (status === 401 || m.includes('invalid api key') || m.includes('incorrect api key')) return `Ключ ${P} не подходит или отозван. Проверь его в Настройках.`;
+    if (status === 403) return `${P}: доступ запрещён${msg ? ' — ' + msg : ''}.`;
+    if (status === 404 || m.includes('is not found') || m.includes('does not exist')) return `Модель «${ai.model(provider)}» недоступна. Выбери другую в Настройках.`;
+    if (status >= 500) return `${P} сейчас перегружен или недоступен (ошибка ${status}). Попробуй через минуту.`;
+    return `${P}: ошибка ${status}${msg ? ' — ' + msg : ''}`;
+  }
+  async function toError(res, provider) {
+    let raw = '';
+    try { raw = await res.text(); } catch (e) { /* пусто */ }
+    let msg = '';
+    try {
+      const j = JSON.parse(raw);
+      const e = Array.isArray(j) ? j[0] && j[0].error : j.error;
+      msg = (e && (e.message || e.status || e.code)) || '';
+    } catch (e) { msg = raw.slice(0, 300); }
+    const err = new Error(friendly(res.status, msg, provider));
+    err.status = res.status;
+    err.raw = msg || raw;
+    err.isApiError = true;
+    return err;
+  }
+  function netError(e, provider) {
+    if (e && (e.name === 'AbortError' || e.isApiError)) return e;
+    const err = new Error(`Нет связи с ${ai.name(provider)}. Проверь интернет и попробуй ещё раз.`);
+    err.cause = e;
+    return err;
+  }
+  function apiErr(text) { const e = new Error(text); e.isApiError = true; return e; }
+
+  /* ---------- Поток ответа (Server-Sent Events) ---------- */
+  async function readSSE(res, onEvent) {
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    const handle = (line) => {
+      line = line.replace(/\r$/, '');
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      let data;
+      try { data = JSON.parse(payload); } catch (e) { return; }
+      onEvent(data);
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    }
+    buf += dec.decode();
+    if (buf.trim()) handle(buf);
+  }
+
+  /* ---------- Список моделей (проверка ключа) ---------- */
+  ai.listModels = async function (provider, key) {
+    if (provider === 'openai') {
+      let res;
+      try { res = await fetch(OPENAI + '/models', { headers: { Authorization: 'Bearer ' + key } }); } catch (e) { throw netError(e, provider); }
+      if (!res.ok) throw await toError(res, provider);
+      const data = await res.json();
+      const skip = /audio|realtime|tts|transcribe|image|search|instruct|embedding|moderation|dall|whisper|codex|computer|davinci|babbage|sora|deep-research|-pro\b/i;
+      return (data.data || []).map((m) => m.id).filter((id) => /^(gpt-|o\d|chatgpt)/i.test(id) && !skip.test(id)).sort();
+    }
+    const out = [];
+    let token = '';
+    for (let page = 0; page < 5; page++) {
+      let res;
+      const url = `${GEMINI}/models?pageSize=1000${token ? '&pageToken=' + encodeURIComponent(token) : ''}`;
+      try { res = await fetch(url, { headers: { 'x-goog-api-key': key } }); } catch (e) { throw netError(e, provider); }
+      if (!res.ok) throw await toError(res, provider);
+      const data = await res.json();
+      for (const m of data.models || []) {
+        const id = String(m.name || '').replace(/^models\//, '');
+        const methods = m.supportedGenerationMethods || [];
+        if (!/^gemini/i.test(id) || !methods.includes('generateContent')) continue;
+        if (/embed|tts|image|imagen|veo|live|audio|aqa|robotics|computer|native|thinking|exp/i.test(id)) continue;
+        out.push(id);
+      }
+      token = data.nextPageToken;
+      if (!token) break;
+    }
+    return [...new Set(out)];
+  };
+  const ver = (id) => { const m = String(id).match(/(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+  const byVersionDesc = (a, b) => ver(b) - ver(a) || a.length - b.length;
+  ai.pickDefault = function (provider, ids) {
+    if (!ids || !ids.length) return '';
+    if (provider === 'openai') {
+      const prefs = [/^gpt-5(\.\d+)?-mini$/, /^gpt-4\.1-mini$/, /^gpt-4o-mini$/, /^gpt-5(\.\d+)?-nano$/];
+      for (const re of prefs) {
+        const c = ids.filter((id) => re.test(id)).sort(byVersionDesc);
+        if (c.length) return c[0];
+      }
+      return ids[0];
+    }
+    if (ids.includes('gemini-flash-lite-latest')) return 'gemini-flash-lite-latest';
+    if (ids.includes('gemini-flash-latest')) return 'gemini-flash-latest';
+    const flashes = ids.filter((id) => /flash/i.test(id) && !/preview/i.test(id)).sort(byVersionDesc);
+    return flashes.filter((id) => /lite/i.test(id))[0] || flashes[0] || ids[0];
+  };
+
+  /* ---------- Один общий вызов ИИ ---------- */
+  ai.chat = async function (opts) {
+    if (!ai.ready()) {
+      const e = new Error('ИИ не подключён. Открой «Настройки» и вставь ключ Gemini — это бесплатно.');
+      e.needSetup = true;
+      throw e;
+    }
+    const text = S().provider === 'openai' ? await openaiChat(opts) : await geminiChat(opts);
+    L.bump('ai');
+    return text;
+  };
+
+  async function geminiChat({ system, messages, json, schema, stream, onDelta, signal, temperature }) {
+    const s = S();
+    const contents = [];
+    for (const m of messages) {
+      const role = m.role === 'assistant' ? 'model' : 'user';
+      const last = contents[contents.length - 1];
+      if (last && last.role === role) last.parts[0].text += '\n\n' + m.content;
+      else contents.push({ role, parts: [{ text: m.content }] });
+    }
+    const body = { contents, generationConfig: {} };
+    if (temperature != null) body.generationConfig.temperature = temperature;
+    if (system) body.systemInstruction = { parts: [{ text: system }] };
+    if (json) {
+      body.generationConfig.responseMimeType = 'application/json';
+      if (schema) body.generationConfig.responseSchema = schema;
+    }
+    const url = `${GEMINI}/models/${encodeURIComponent(ai.model('gemini'))}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': s.geminiKey },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (e) { throw netError(e, 'gemini'); }
+    if (!res.ok) throw await toError(res, 'gemini');
+    if (!stream) return geminiText(await res.json());
+    let full = '';
+    try {
+      await readSSE(res, (data) => {
+        const t = geminiText(data);
+        if (t) { full += t; if (onDelta) onDelta(t, full); }
+      });
+    } catch (e) { throw netError(e, 'gemini'); }
+    return full;
+  }
+  function geminiText(data) {
+    if (data && data.error) throw apiErr(friendly(data.error.code || 500, data.error.message, 'gemini'));
+    const c = data && data.candidates && data.candidates[0];
+    if (!c) {
+      const r = data && data.promptFeedback && data.promptFeedback.blockReason;
+      if (r) throw apiErr('Gemini не стал отвечать (фильтр безопасности: ' + r + '). Переформулируй запрос.');
+      return '';
+    }
+    const parts = (c.content && c.content.parts) || [];
+    return parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('');
+  }
+
+  async function openaiChat({ system, messages, json, stream, onDelta, signal, temperature }) {
+    const s = S();
+    const model = ai.model('openai');
+    const msgs = [];
+    if (system) msgs.push({ role: 'system', content: system });
+    for (const m of messages) msgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
+    const body = { model, messages: msgs };
+    if (/^(gpt-5|o\d)/i.test(model)) body.reasoning_effort = 'low';
+    else if (temperature != null) body.temperature = temperature;
+    if (json) body.response_format = { type: 'json_object' };
+    if (stream) body.stream = true;
+    const send = () => fetch(OPENAI + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + s.openaiKey },
+      body: JSON.stringify(body),
+      signal,
+    });
+    let res;
+    try {
+      res = await send();
+      if (!res.ok && res.status === 400) {
+        // Некоторые модели не принимают отдельные параметры — пробуем один раз без них
+        const err = await toError(res, 'openai');
+        const raw = String(err.raw || '');
+        let retry = false;
+        if (/reasoning/i.test(raw) && body.reasoning_effort) { delete body.reasoning_effort; retry = true; }
+        if (/temperature/i.test(raw) && 'temperature' in body) { delete body.temperature; retry = true; }
+        if (/stream|verif/i.test(raw) && body.stream) { delete body.stream; stream = false; retry = true; }
+        if (!retry) throw err;
+        res = await send();
+      }
+    } catch (e) { throw netError(e, 'openai'); }
+    if (!res.ok) throw await toError(res, 'openai');
+    if (!stream) {
+      const data = await res.json();
+      const t = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '';
+      if (t && onDelta) onDelta(t, t);
+      return t;
+    }
+    let full = '';
+    try {
+      await readSSE(res, (data) => {
+        if (data.error) throw apiErr(friendly(500, data.error.message, 'openai'));
+        const d = data.choices && data.choices[0] && data.choices[0].delta;
+        const t = d && d.content;
+        if (t) { full += t; if (onDelta) onDelta(t, full); }
+      });
+    } catch (e) { throw netError(e, 'openai'); }
+    return full;
+  }
+
+  ai.parseJSON = function (text) {
+    const t = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
+    try { return JSON.parse(t); } catch (e) { /* дальше */ }
+    const a = t.indexOf('{'), b = t.lastIndexOf('}');
+    if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch (e) { /* дальше */ } }
+    throw new Error('ИИ ответил в неожиданном формате. Попробуй ещё раз.');
+  };
+
+  /* ---------- Перевод с разбором ---------- */
+  const TR_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      detected: { type: 'STRING' },
+      items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            lang: { type: 'STRING' },
+            text: { type: 'STRING' },
+            alt: { type: 'STRING' },
+            note: { type: 'STRING' },
+            words: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: { word: { type: 'STRING' }, base: { type: 'STRING' }, gender: { type: 'STRING' }, ru: { type: 'STRING' } },
+                required: ['base', 'ru'],
+              },
+            },
+          },
+          required: ['lang', 'text'],
+        },
+      },
+    },
+    required: ['detected', 'items'],
+  };
+  function normGender(g) {
+    g = String(g || '').toLowerCase().trim();
+    if (!g || /^(none|n\/a|null|-|—)/.test(g)) return '';
+    if (/^(pl|plural|мн)/.test(g)) return 'pl';
+    if (/^(m|masc|der|męsk|муж)/.test(g)) return 'm';
+    if (/^(f|fem|die|żeń|жен)/.test(g)) return 'f';
+    if (/^(n|neut|das|nijak|ср)/.test(g)) return 'n';
+    return '';
+  }
+  ai.translate = async function ({ text, from, targets, context, signal }) {
+    const s = S();
+    const N = (l) => L.LANGS[l].en;
+    const system = `You are an expert translator and language teacher for a native Russian speaker who lives in Germany and is learning German (level ${s.levels.de}), English (level ${s.levels.en}) and Polish (level ${s.levels.pl}). Translate naturally and correctly — the way a native speaker would really say it in everyday life. Keep the meaning, tone and line breaks. Answer with JSON only.`;
+    let prompt = `Text to translate${from && from !== 'auto' ? ` (written in ${N(from)})` : ' (detect its language)'}:\n"""\n${text}\n"""\n`;
+    if (context) {
+      const ctx = Object.keys(context).filter((l) => context[l] && L.LANGS[l]).map((l) => `${N(l)}: ${context[l]}`).join('\n');
+      if (ctx) prompt += `\nThe same phrase in other languages (for context):\n${ctx}\n`;
+    }
+    prompt += `\nTranslate into: ${targets.map((l) => `${l} (${N(l)})`).join(', ')}. Skip the language the text is already written in.\n`;
+    prompt += 'Return JSON exactly in this shape:\n{"detected":"ru|de|en|pl|other","items":[{"lang":"de","text":"the translation","alt":"another natural way to say it, or empty string","note":"one short sentence IN RUSSIAN about a tricky grammar point or word choice that is useful for a learner, or empty string","words":[{"word":"word or phrase as used in the translation","base":"dictionary form (German nouns with article, e.g. \'die Wohnung\'; Polish nouns in nominative singular)","gender":"m, f, n or pl for German and Polish nouns, otherwise empty","ru":"Russian meaning"}]}]}\n';
+    prompt += 'Give 2-5 of the most useful words per item (nouns with their gender first). Keep "note" short and practical.';
+    const raw = await ai.chat({ system, messages: [{ role: 'user', content: prompt }], json: true, schema: TR_SCHEMA, temperature: 0.3, signal });
+    const data = ai.parseJSON(raw);
+    const detected = L.LANGS[data.detected] ? data.detected : from && from !== 'auto' ? from : L.detectLang(text);
+    const items = (Array.isArray(data.items) ? data.items : [])
+      .filter((it) => it && L.LANGS[it.lang] && it.lang !== detected && typeof it.text === 'string' && it.text.trim())
+      .map((it) => ({
+        lang: it.lang,
+        text: it.text.trim(),
+        alt: String(it.alt || '').trim(),
+        note: String(it.note || '').trim(),
+        words: (Array.isArray(it.words) ? it.words : [])
+          .filter((w) => w && (w.base || w.word))
+          .slice(0, 6)
+          .map((w) => ({ word: String(w.word || w.base), base: String(w.base || w.word), gender: normGender(w.gender), ru: String(w.ru || '') })),
+      }));
+    const seen = new Set();
+    const uniq = items.filter((it) => (seen.has(it.lang) ? false : seen.add(it.lang)));
+    uniq.sort((a, b) => targets.indexOf(a.lang) - targets.indexOf(b.lang));
+    return { detected, items: uniq };
+  };
+
+  /* ---------- Дополнить недостающие языки (пачкой) ---------- */
+  const FILL_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      results: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: { i: { type: 'INTEGER' }, ru: { type: 'STRING' }, de: { type: 'STRING' }, en: { type: 'STRING' }, pl: { type: 'STRING' } },
+          required: ['i'],
+        },
+      },
+    },
+    required: ['results'],
+  };
+  ai.fill = async function (entries, signal) {
+    const s = S();
+    const system = `You are an expert translator for a native Russian speaker learning German (${s.levels.de}), English (${s.levels.en}) and Polish (${s.levels.pl}). Translate naturally, the way native speakers say it. Answer with JSON only.`;
+    const list = entries.map((e, i) => ({ i, have: e.have, need: e.need }));
+    const prompt = 'Each entry contains the same phrase in one or more languages ("have"). Translate it into every language listed in "need" (ru = Russian, de = German, en = English, pl = Polish). Keep line breaks. If an entry is a word list, translate each item the same way.\n'
+      + 'Return JSON: {"results":[{"i":0,"pl":"...","ru":"..."}]} — one object per entry, with only the needed languages.\n\nEntries:\n'
+      + JSON.stringify(list, null, 1);
+    const raw = await ai.chat({ system, messages: [{ role: 'user', content: prompt }], json: true, schema: FILL_SCHEMA, temperature: 0.3, signal });
+    const data = ai.parseJSON(raw);
+    const out = entries.map(() => ({}));
+    for (const r of Array.isArray(data.results) ? data.results : []) {
+      const i = Number(r && r.i);
+      if (!out[i]) continue;
+      for (const l of entries[i].need) if (typeof r[l] === 'string' && r[l].trim()) out[i][l] = r[l].trim();
+    }
+    return out;
+  };
+
+  /* ---------- Репетитор ---------- */
+  ai.tutorSystem = function (lang) {
+    const s = S();
+    const Lg = L.LANGS[lang];
+    const level = s.levels[lang] || 'A2';
+    return [
+      `Ты — опытный и доброжелательный репетитор ${Lg.gen} языка. Ученик — русскоязычный, живёт в Германии и одновременно учит немецкий, английский и польский. Его уровень ${Lg.gen}: ${level}.`,
+      '',
+      'Правила:',
+      `1. Объясняй по-русски — коротко, простыми словами, без воды. Примеры давай на ${Lg.prep} с переводом на русский.`,
+      `2. Если ученик написал что-то на ${Lg.prep}, сначала дай исправленный вариант (жирным), затем коротко перечисли ошибки и почему так. Если ошибок нет — так и скажи.`,
+      '3. Задания давай по одному и жди ответа. Правильный ответ заранее не показывай.',
+      `4. Держись уровня ${level}: лексика и грамматика не сложнее (можно чуть выше — для роста).`,
+      '5. Если видишь влияние другого языка (немецкий ↔ польский ↔ английский), отметь это — это частая ловушка.',
+      '6. Пиши в Markdown: **жирный** для главного, короткие списки. Без длинных вступлений.',
+      '7. Хвали за правильные ответы коротко и по делу.',
+    ].join('\n');
+  };
+
+  /* ---------- Встроенный переводчик браузера (Chrome 138+, без интернета и лимитов) ---------- */
+  const bt = (L.bt = {});
+  const btCache = {};
+  let btBroken = false, detBroken = false;
+  // В некоторых браузерах эти функции есть, но не отвечают — поэтому везде ограничение по времени
+  const withTimeout = (p, ms, label) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timeout:' + label)), ms);
+    Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+  bt.present = () => typeof self.Translator !== 'undefined' && typeof self.Translator.create === 'function';
+  bt.broken = () => btBroken;
+  bt.supported = () => !btBroken && bt.present();
+  bt.translate = async function (text, from, to, onProgress) {
+    const key = from + '>' + to;
+    if (!btCache[key]) {
+      btCache[key] = (async () => {
+        let avail;
+        try {
+          avail = await withTimeout(self.Translator.availability({ sourceLanguage: from, targetLanguage: to }), 3000, 'availability');
+        } catch (e) {
+          if (/^timeout/.test(e.message)) btBroken = true;
+          throw e;
+        }
+        if (avail === 'unavailable' || avail === 'no') throw new Error('pair-unavailable');
+        const ready = avail === 'available' || avail === 'readily';
+        return withTimeout(self.Translator.create({
+          sourceLanguage: from,
+          targetLanguage: to,
+          monitor(m) { m.addEventListener('downloadprogress', (e) => { if (onProgress) onProgress(e.loaded); }); },
+        }), ready ? 15000 : 90000, 'create');
+      })();
+    }
+    try {
+      const tr = await btCache[key];
+      return await withTimeout(tr.translate(text), 30000, 'translate');
+    } catch (e) {
+      delete btCache[key];
+      throw e;
+    }
+  };
+  bt.detect = async function (text) {
+    if (btBroken || detBroken || typeof self.LanguageDetector === 'undefined') return null;
+    try {
+      bt._det = bt._det || withTimeout(self.LanguageDetector.create(), 2000, 'detector');
+      const det = await bt._det;
+      const res = await withTimeout(det.detect(text), 1500, 'detect');
+      const top = res && res[0];
+      return top && L.LANGS[top.detectedLanguage] && top.confidence > 0.6 ? top.detectedLanguage : null;
+    } catch (e) {
+      bt._det = null;
+      detBroken = true;
+      return null;
+    }
+  };
+})();
+
+/* ===== js/speech.js ===== */
+/* Lingua · озвучка голосами браузера (бесплатно). В Microsoft Edge есть отличные «Natural»-голоса. */
+(function () {
+  'use strict';
+  const L = window.L;
+  const has = 'speechSynthesis' in window;
+  const sp = (L.speech = { voices: [] });
+  let currentBtn = null;
+  const warned = {};
+
+  sp.available = () => has;
+  sp.init = function () {
+    if (!has) return;
+    const load = () => {
+      sp.voices = speechSynthesis.getVoices() || [];
+      L.emit('voices');
+    };
+    load();
+    if (typeof speechSynthesis.addEventListener === 'function') speechSynthesis.addEventListener('voiceschanged', load);
+    else speechSynthesis.onvoiceschanged = load;
+  };
+  sp.tag = (lang) => (lang === 'en' ? L.state.settings.enVariant || 'en-US' : L.LANGS[lang].tts);
+  sp.list = (lang) => sp.voices.filter((v) => String(v.lang || '').toLowerCase().replace('_', '-').split('-')[0] === lang);
+  sp.pick = function (lang) {
+    const list = sp.list(lang);
+    if (!list.length) return null;
+    const want = L.state.settings.voices[lang];
+    const chosen = want && list.find((v) => v.voiceURI === want);
+    if (chosen) return chosen;
+    const tag = sp.tag(lang).toLowerCase();
+    const score = (v) =>
+      (String(v.lang).toLowerCase().replace('_', '-') === tag ? 8 : 0) +
+      (/natural/i.test(v.name) ? 4 : 0) +
+      (/online|neural|premium|enhanced/i.test(v.name) ? 2 : 0) +
+      (/google/i.test(v.name) ? 1 : 0);
+    return list.slice().sort((a, b) => score(b) - score(a))[0];
+  };
+  sp.speak = function (text, lang, opts = {}) {
+    if (!has) { L.toast('Этот браузер не умеет озвучивать текст.', 'error'); return; }
+    const btn = opts.btn || null;
+    if (btn && currentBtn === btn && speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
+    speechSynthesis.cancel();
+    if (currentBtn) currentBtn.classList.remove('speaking');
+    currentBtn = null;
+    const clean = String(text || '').replace(/[*_`#>]/g, '').trim();
+    if (!clean || !L.LANGS[lang]) return;
+    const u = new SpeechSynthesisUtterance(clean);
+    const v = sp.pick(lang);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    else {
+      u.lang = sp.tag(lang);
+      if (!warned[lang]) {
+        warned[lang] = true;
+        L.toast(`В системе нет голоса для языка «${L.LANGS[lang].name}». Лучшие бесплатные голоса — в браузере Microsoft Edge.`, 'info', 6500);
+      }
+    }
+    u.rate = Math.max(0.5, Math.min(1.5, (Number(L.state.settings.rate) || 1) * (opts.slow ? 0.7 : 1)));
+    if (btn) { btn.classList.add('speaking'); currentBtn = btn; }
+    const end = () => {
+      if (btn) btn.classList.remove('speaking');
+      if (currentBtn === btn) currentBtn = null;
+    };
+    u.onend = end;
+    u.onerror = end;
+    speechSynthesis.speak(u);
+  };
+  sp.stop = () => {
+    if (!has) return;
+    speechSynthesis.cancel();
+    if (currentBtn) currentBtn.classList.remove('speaking');
+    currentBtn = null;
+  };
+})();
+
+/* ===== js/srs.js ===== */
+/* Lingua · интервальное повторение.
+   Каждая запись даёт карточку на каждый изучаемый язык, где есть текст и есть «подсказка» на другом языке.
+   «Помню» поднимает на ступень: 1 → 3 → 7 → 21 → 45 → 90 → 180 → 365 дней. */
+(function () {
+  'use strict';
+  const L = window.L;
+  const INTERVALS = [0, 1, 3, 7, 21, 45, 90, 180, 365];
+  const MAX = INTERVALS.length - 1;
+  const srs = (L.srs = { INTERVALS, MAX });
+
+  srs.promptLang = (n, l) => ['ru', 'en', 'de', 'pl'].find((x) => x !== l && n.t[x]);
+  srs.langsOf = (n) => L.LEARN.filter((l) => L.state.settings.learn[l] && n.t[l] && srs.promptLang(n, l));
+  srs.card = (n, l) => (n.srs && n.srs[l]) || null;
+
+  srs.counts = function () {
+    const today = L.today();
+    const tomorrow = L.addDays(today, 1);
+    const res = {};
+    L.LEARN.forEach((l) => { res[l] = { due: 0, fresh: 0, total: 0, tomorrow: 0 }; });
+    for (const n of L.state.notes) {
+      for (const l of srs.langsOf(n)) {
+        const c = srs.card(n, l);
+        res[l].total++;
+        if (!c) res[l].fresh++;
+        else if (c.due <= today) res[l].due++;
+        else if (c.due === tomorrow) res[l].tomorrow++;
+      }
+    }
+    return res;
+  };
+  srs.newLeft = () => {
+    const d = L.state.stats.days[L.today()] || {};
+    return Math.max(0, (Number(L.state.settings.newPerDay) || 0) - (d.newSeen || 0));
+  };
+  srs.dueTotal = function () {
+    const c = srs.counts();
+    let due = 0, fresh = 0, tomorrow = 0;
+    L.LEARN.forEach((l) => {
+      if (!L.state.settings.learn[l]) return;
+      due += c[l].due;
+      fresh += c[l].fresh;
+      tomorrow += c[l].tomorrow;
+    });
+    return { due, fresh, tomorrow, newToday: Math.min(fresh, srs.newLeft()), c };
+  };
+
+  function roundRobin(cards) {
+    const by = {};
+    cards.forEach((c) => (by[c.l] = by[c.l] || []).push(c));
+    const groups = Object.values(by);
+    const out = [];
+    for (let i = 0; groups.some((g) => i < g.length); i++) groups.forEach((g) => { if (i < g.length) out.push(g[i]); });
+    return out;
+  }
+
+  srs.buildQueue = function (langs) {
+    const today = L.today();
+    const due = [], fresh = [];
+    for (const n of L.state.notes) {
+      for (const l of srs.langsOf(n)) {
+        if (!langs.includes(l)) continue;
+        const c = srs.card(n, l);
+        if (!c) fresh.push({ id: n.id, l, created: n.created || '' });
+        else if (c.due <= today) due.push({ id: n.id, l, due: c.due, r: Math.random() });
+      }
+    }
+    due.sort((a, b) => a.due.localeCompare(b.due) || a.r - b.r);
+    fresh.sort((a, b) => a.created.localeCompare(b.created));
+    const newCards = roundRobin(fresh).slice(0, srs.newLeft());
+    // новые вставляем между старыми — через каждые три
+    const q = [];
+    let k = 0;
+    due.forEach((d, i) => {
+      q.push(d);
+      if ((i + 1) % 3 === 0 && k < newCards.length) q.push(newCards[k++]);
+    });
+    while (k < newCards.length) q.push(newCards[k++]);
+    // одна и та же фраза не должна идти подряд (например, DE и PL одной записи)
+    for (let i = 1; i < q.length; i++) {
+      if (q[i].id !== q[i - 1].id) continue;
+      const j = q.findIndex((x, n) => n > i && x.id !== q[i - 1].id);
+      if (j > 0) q.splice(i, 0, q.splice(j, 1)[0]);
+    }
+    return q;
+  };
+
+  /* g: 0 — не помню, 1 — трудно, 2 — помню, 3 — легко */
+  srs.next = function (prev, g) {
+    const today = L.today();
+    const c = Object.assign({ lvl: 0, reps: 0, lapses: 0 }, prev || {});
+    if (g === 0) {
+      if (prev && c.lvl > 0) c.lapses++;
+      c.lvl = 0;
+      c.due = today;
+    } else if (g === 1) {
+      c.lvl = Math.max(1, c.lvl);
+      c.due = L.addDays(today, Math.max(1, Math.round(INTERVALS[c.lvl] / 2)));
+    } else if (g === 2) {
+      c.lvl = Math.min(MAX, c.lvl + 1);
+      c.due = L.addDays(today, INTERVALS[c.lvl]);
+    } else {
+      c.lvl = Math.min(MAX, c.lvl + 2);
+      c.due = L.addDays(today, INTERVALS[c.lvl]);
+    }
+    c.reps++;
+    c.last = new Date().toISOString();
+    return c;
+  };
+  srs.preview = function (id, l, g) {
+    const n = L.noteById(id);
+    const prev = n ? srs.card(n, l) : null;
+    return g === 0 ? 0 : L.daysUntil(srs.next(prev, g).due);
+  };
+  srs.grade = function (id, l, g) {
+    const n = L.noteById(id);
+    if (!n) return null;
+    const prev = srs.card(n, l);
+    const c = srs.next(prev, g);
+    n.srs = n.srs || {};
+    n.srs[l] = c;
+    n.updated = new Date().toISOString();
+    L.saveNotes();
+    const k = L.today();
+    const day = L.state.stats.days[k] || (L.state.stats.days[k] = {});
+    day.reviews = (day.reviews || 0) + 1;
+    if (g > 0) day.correct = (day.correct || 0) + 1;
+    if (!prev) day.newSeen = (day.newSeen || 0) + 1;
+    L.saveStats();
+    L.emit('stats');
+    return c;
+  };
+  srs.reset = function (id, l) {
+    const n = L.noteById(id);
+    if (!n || !n.srs) return;
+    if (l) delete n.srs[l];
+    else n.srs = {};
+    n.updated = new Date().toISOString();
+    L.saveNotes();
+  };
+})();
+
+/* ===== js/sync.js ===== */
+/* Lingua · синхронизация ПК ↔ телефон через скрытый (secret) GitHub Gist.
+   На каждом устройстве — полная копия данных. Синхронизация = скачать облако → слить с локальным → загрузить итог.
+   Слияние: у каждой записи побеждает более свежая версия (поле updated); удаления помнятся 180 дней;
+   чаты объединяются по сообщениям; статистика — максимум за день. Токен хранится только в этом браузере. */
+(function () {
+  'use strict';
+  const L = window.L;
+  const API = 'https://api.github.com';
+  const FILE = 'lingua-sync.json';
+  const DESC = 'Lingua — синхронизация записей (не удаляй)';
+  const sync = (L.sync = {});
+  const st = Object.assign({ token: '', gistId: '', login: '', lastSync: '' }, L.load('sync', {}));
+  st.status = st.token ? 'idle' : 'off';
+  st.error = '';
+  let busy = false, again = false, timer = 0, applying = false, errShown = false;
+
+  const saveSync = () => L.store('sync', { token: st.token, gistId: st.gistId, login: st.login, lastSync: st.lastSync });
+  const setStatus = (s) => { st.status = s; L.emit('sync'); };
+  sync.enabled = () => !!st.token;
+  sync.info = () => ({ login: st.login, lastSync: st.lastSync, status: st.status, error: st.error, gistId: st.gistId });
+  sync.label = () => {
+    if (!st.token) return '';
+    if (st.status === 'busy') return 'Синхронизация…';
+    if (st.status === 'error') return 'Ошибка синхронизации';
+    if (!st.lastSync) return 'Ещё не синхронизировано';
+    const d = new Date(st.lastSync);
+    const sameDay = L.dayKey(d) === L.today();
+    return 'Синхронизировано ' + (sameDay ? d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }));
+  };
+
+  /* ---------- GitHub API ---------- */
+  function ghError(status, msg) {
+    if (status === 401) return 'GitHub не принял токен: он неверный, удалён или истёк. Создай новый (Настройки → Синхронизация).';
+    if (status === 403 && /rate limit/i.test(msg)) return 'GitHub временно ограничил запросы. Попробуй через несколько минут.';
+    if (status === 403 || status === 404) return 'У токена нет доступа к Gist. Создай токен с галочкой «gist».';
+    if (status >= 500) return 'GitHub сейчас недоступен. Попробую позже.';
+    return `GitHub: ошибка ${status}${msg ? ' — ' + msg : ''}`;
+  }
+  async function gh(path, opts = {}, token = st.token) {
+    const headers = { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token };
+    if (opts.body) headers['Content-Type'] = 'application/json';
+    let res;
+    try {
+      res = await fetch(API + path, Object.assign({}, opts, { headers, cache: 'no-store' }));
+    } catch (e) {
+      throw new Error('Нет связи с GitHub. Проверь интернет.');
+    }
+    if (!res.ok) {
+      let msg = '';
+      try { msg = (await res.json()).message || ''; } catch (e) { /* пусто */ }
+      const err = new Error(ghError(res.status, msg));
+      err.status = res.status;
+      throw err;
+    }
+    return { data: res.status === 204 ? null : await res.json(), res };
+  }
+
+  async function findGist(token) {
+    for (let page = 1; page <= 10; page++) {
+      const { data } = await gh(`/gists?per_page=100&page=${page}`, {}, token);
+      const g = (data || []).find((x) => x.files && x.files[FILE]);
+      if (g) return g.id;
+      if (!data || data.length < 100) break;
+    }
+    return '';
+  }
+  async function pull() {
+    let data;
+    try {
+      ({ data } = await gh('/gists/' + st.gistId));
+    } catch (e) {
+      if (e.status === 404) { st.gistId = ''; return null; } // gist удалили — создадим заново
+      throw e;
+    }
+    const f = data && data.files && data.files[FILE];
+    if (!f) return null;
+    let content = f.content;
+    if (f.truncated && f.raw_url) {
+      const r = await fetch(f.raw_url, { cache: 'no-store' });
+      content = await r.text();
+    }
+    try { return JSON.parse(content); } catch (e) { return null; } // испорченный файл перезапишем полной локальной копией
+  }
+
+  /* ---------- Слияние ---------- */
+  const ts = (n) => String(n.updated || n.created || '');
+  const sortObj = (o) => { const out = {}; Object.keys(o || {}).sort().forEach((k) => { out[k] = o[k]; }); return out; };
+  function canonNote(n) {
+    const srs = {};
+    L.LEARN.forEach((l) => {
+      const c = n.srs && n.srs[l];
+      if (c) srs[l] = { lvl: Number(c.lvl) || 0, reps: Number(c.reps) || 0, lapses: Number(c.lapses) || 0, due: String(c.due || ''), last: String(c.last || '') };
+    });
+    return {
+      id: String(n.id),
+      created: String(n.created || ''),
+      updated: ts(n),
+      t: L.cleanT(n.t),
+      note: String(n.note || ''),
+      tags: Array.isArray(n.tags) ? n.tags.map(String) : [],
+      src: String(n.src || 'manual'),
+      srs,
+    };
+  }
+  const canonPrefs = (p) => (p && p.updated ? {
+    updated: String(p.updated),
+    levels: { de: p.levels && p.levels.de, en: p.levels && p.levels.en, pl: p.levels && p.levels.pl },
+    learn: { de: !!(p.learn && p.learn.de), en: !!(p.learn && p.learn.en), pl: !!(p.learn && p.learn.pl) },
+    newPerDay: Number(p.newPerDay) || 0,
+  } : {});
+
+  // a — локальные данные, b — из облака. При равенстве побеждает облако, чтобы устройства не «перетягивали» данные.
+  function merge(a, b) {
+    a = a || {};
+    b = b && Array.isArray(b.notes) ? b : {};
+    const deleted = {};
+    [b.deleted || {}, a.deleted || {}].forEach((src) => {
+      Object.keys(src).forEach((id) => { if (!deleted[id] || String(src[id]) > deleted[id]) deleted[id] = String(src[id]); });
+    });
+    const cutoff = new Date(Date.now() - 180 * 864e5).toISOString();
+    Object.keys(deleted).forEach((id) => { if (deleted[id] < cutoff) delete deleted[id]; });
+
+    const byId = new Map();
+    (b.notes || []).concat(a.notes || []).forEach((n) => {
+      if (!n || !n.id) return;
+      const ex = byId.get(n.id);
+      if (!ex || ts(n) > ts(ex)) byId.set(n.id, n);
+    });
+    const notes = [...byId.values()]
+      .filter((n) => !(deleted[n.id] && deleted[n.id] >= ts(n)))
+      .map(canonNote)
+      .sort((x, y) => y.created.localeCompare(x.created) || x.id.localeCompare(y.id));
+
+    const chats = {}, chatCleared = {};
+    L.LEARN.forEach((l) => {
+      const c1 = String((a.chatCleared || {})[l] || ''), c2 = String((b.chatCleared || {})[l] || '');
+      const cl = c1 > c2 ? c1 : c2;
+      if (cl) chatCleared[l] = cl;
+      const seen = new Set();
+      const list = [];
+      ((b.chats || {})[l] || []).concat((a.chats || {})[l] || []).forEach((m) => {
+        if (!m || !m.content) return;
+        const at = String(m.at || '');
+        if (cl && at && at <= cl) return;
+        const key = at + '|' + m.role + '|' + String(m.content).slice(0, 80);
+        if (seen.has(key)) return;
+        seen.add(key);
+        list.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content), at });
+      });
+      list.sort((x, y) => x.at.localeCompare(y.at));
+      chats[l] = list.slice(-200);
+    });
+
+    const days = {};
+    [(b.stats || {}).days || {}, (a.stats || {}).days || {}].forEach((src) => {
+      Object.keys(src).forEach((k) => {
+        const d = days[k] || (days[k] = {});
+        Object.keys(src[k] || {}).forEach((f) => { d[f] = Math.max(d[f] || 0, Number(src[k][f]) || 0); });
+      });
+    });
+    const sortedDays = {};
+    Object.keys(days).sort().forEach((k) => { sortedDays[k] = sortObj(days[k]); });
+
+    const pa = a.prefs || {}, pb = b.prefs || {};
+    const prefs = canonPrefs(String(pa.updated || '') > String(pb.updated || '') ? pa : pb);
+
+    return { app: 'lingua', v: 1, notes, deleted: sortObj(deleted), chats, chatCleared: sortObj(chatCleared), stats: { days: sortedDays }, prefs };
+  }
+  sync.merge = merge; // для проверки
+
+  function snapshot() {
+    const s = L.state.settings;
+    return {
+      notes: L.state.notes,
+      deleted: L.state.deleted,
+      chats: L.state.chats,
+      chatCleared: L.state.chatCleared,
+      stats: L.state.stats,
+      prefs: { updated: s.prefsUpdated, levels: s.levels, learn: s.learn, newPerDay: s.newPerDay },
+    };
+  }
+
+  function apply(m) {
+    applying = true;
+    try {
+      // массивы меняем «на месте»: открытые разделы (например, идущий ответ репетитора) держат ссылки на них
+      L.state.notes.splice(0, L.state.notes.length, ...m.notes);
+      L.state.deleted = m.deleted;
+      L.LEARN.forEach((l) => {
+        if (!Array.isArray(L.state.chats[l])) L.state.chats[l] = [];
+        L.state.chats[l].splice(0, L.state.chats[l].length, ...m.chats[l]);
+      });
+      L.state.chatCleared = m.chatCleared;
+      L.state.stats.days = m.stats.days;
+      const s = L.state.settings;
+      if (m.prefs.updated && m.prefs.updated !== s.prefsUpdated) {
+        L.LEARN.forEach((l) => {
+          if (L.LEVELS.includes(m.prefs.levels[l])) s.levels[l] = m.prefs.levels[l];
+          s.learn[l] = m.prefs.learn[l];
+        });
+        s.newPerDay = m.prefs.newPerDay;
+        s.prefsUpdated = m.prefs.updated;
+        L.saveSettings();
+      }
+      L.saveNotes();
+      L.saveChats();
+      L.saveStats();
+      L.emit('stats');
+    } finally {
+      applying = false;
+    }
+  }
+
+  /* ---------- Синхронизация ---------- */
+  sync.now = async function (reason) {
+    if (!st.token) return false;
+    if (busy) { again = true; return false; }
+    busy = true;
+    clearTimeout(timer);
+    timer = 0;
+    setStatus('busy');
+    let ok = false;
+    try {
+      if (!st.gistId) st.gistId = await findGist(st.token);
+      const remote = st.gistId ? await pull() : null;
+      const merged = merge(snapshot(), remote);
+      apply(merged);
+      const body = JSON.stringify(merged);
+      const remoteBody = remote ? JSON.stringify(merge({}, remote)) : null;
+      if (!st.gistId) {
+        const { data } = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: DESC, public: false, files: { [FILE]: { content: body } } }) });
+        st.gistId = data.id;
+      } else if (body !== remoteBody) {
+        await gh('/gists/' + st.gistId, { method: 'PATCH', body: JSON.stringify({ files: { [FILE]: { content: body } } }) });
+      }
+      st.lastSync = new Date().toISOString();
+      st.error = '';
+      errShown = false;
+      saveSync();
+      setStatus('ok');
+      ok = true;
+    } catch (e) {
+      console.warn('Lingua sync', e);
+      st.error = e.message || String(e);
+      setStatus('error');
+      if (reason === 'manual' || !errShown) {
+        errShown = true;
+        L.toast('Синхронизация: ' + st.error, 'error', 8000);
+      }
+    } finally {
+      busy = false;
+      if (again) { again = false; schedule(1500); }
+    }
+    return ok;
+  };
+
+  function schedule(ms = 6000) {
+    if (!st.token || applying) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { timer = 0; sync.now('auto'); }, ms);
+  }
+
+  sync.connect = async function (token) {
+    token = String(token || '').trim();
+    if (!token) throw new Error('Вставь токен в поле.');
+    const { data: user, res } = await gh('/user', {}, token);
+    const scopesHeader = res.headers.get('x-oauth-scopes');
+    const scopes = scopesHeader == null ? null : scopesHeader.split(',').map((x) => x.trim()).filter(Boolean);
+    if (scopes && !scopes.includes('gist')) throw new Error('У токена нет галочки «gist». Создай токен заново по ссылке ниже — галочка «gist» там уже стоит.');
+    const gistId = await findGist(token);
+    st.token = token;
+    st.login = (user && user.login) || '';
+    st.gistId = gistId;
+    st.lastSync = '';
+    saveSync();
+    const ok = await sync.now('manual');
+    return { ok, login: st.login, found: !!gistId, extra: scopes ? scopes.filter((x) => x !== 'gist') : [] };
+  };
+
+  sync.disconnect = function () {
+    clearTimeout(timer);
+    timer = 0;
+    st.token = '';
+    st.gistId = '';
+    st.login = '';
+    st.lastSync = '';
+    st.error = '';
+    saveSync();
+    setStatus('off');
+  };
+
+  sync.init = function () {
+    L.on('notes', () => schedule());
+    L.on('chats', () => schedule());
+    L.on('prefs', () => schedule(2000));
+    document.addEventListener('visibilitychange', () => {
+      if (!st.token) return;
+      if (document.visibilityState === 'hidden') {
+        if (timer) sync.now('auto'); // есть несохранённые изменения — отправляем сразу
+      } else if (!st.lastSync || Date.now() - new Date(st.lastSync).getTime() > 30000) {
+        sync.now('auto');
+      }
+    });
+    window.addEventListener('online', () => schedule(1000));
+    if (st.token) setTimeout(() => sync.now('start'), 600);
+  };
+})();
+
+/* ===== js/view-home.js ===== */
+/* Lingua · Главная: серия дней, карточки на сегодня, фраза дня, быстрые действия */
+(function () {
+  'use strict';
+  const L = window.L;
+  let el;
+
+  function greeting() {
+    const h = new Date().getHours();
+    if (h < 5) return 'Доброй ночи';
+    if (h < 12) return 'Доброе утро';
+    if (h < 18) return 'Добрый день';
+    return 'Добрый вечер';
+  }
+  function phraseOfDay() {
+    const pool = L.state.notes.filter((n) => L.noteLangs(n).length >= 2);
+    if (!pool.length) return null;
+    let h = 0;
+    for (const ch of L.today()) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return pool[h % pool.length];
+  }
+  function weekDots() {
+    const names = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+    let html = '';
+    for (let i = 6; i >= 0; i--) {
+      const k = L.addDays(L.today(), -i);
+      const [y, m, d] = k.split('-').map(Number);
+      const wd = new Date(y, m - 1, d).getDay();
+      html += `<div class="wd ${L.dayActive(k) ? 'on' : ''} ${i === 0 ? 'today' : ''}"><i></i><span>${names[wd]}</span></div>`;
+    }
+    return html;
+  }
+
+  function show() {
+    const s = L.state.settings;
+    const t = L.srs.dueTotal();
+    const streak = L.streak();
+    const day = L.state.stats.days[L.today()] || {};
+    const p = phraseOfDay();
+    const per = { de: 0, en: 0, pl: 0 };
+    L.state.notes.forEach((n) => L.LEARN.forEach((l) => { if (n.t[l]) per[l]++; }));
+    const dateStr = new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+    const todayCards = t.due + t.newToday;
+    const langs = L.LEARN.filter((l) => s.learn[l]);
+
+    el.innerHTML = `
+      <header class="page-head"><div><h1>${greeting()}! 👋</h1><p class="sub">${L.esc(dateStr)}${L.sync.enabled() ? ` · ☁ ${L.esc(L.sync.label())}` : ''}</p></div></header>
+
+      ${L.ai.ready() ? '' : `
+      <div class="banner">
+        <div class="banner-ico">${L.icon('sparkles', 22)}</div>
+        <div class="grow"><b>Подключи бесплатный ИИ — Gemini</b><div class="hint">Нужен для перевода с разбором и для репетитора. Займёт 2 минуты.</div></div>
+        <a class="btn primary" href="#settings">Подключить</a>
+      </div>`}
+
+      <div class="grid">
+        <div class="card">
+          <div class="row"><span class="flame-box">${L.icon('flame', 26)}</span>
+            <div><div class="big-num">${streak}</div><div class="hint">${L.plural(streak, ['день', 'дня', 'дней'])} подряд</div></div>
+          </div>
+          <div class="week">${weekDots()}</div>
+          <p class="hint" style="margin:0">${streak ? 'Не прерывай серию — хватит 5 минут в день.' : 'Позанимайся сегодня — и начнётся серия.'}</p>
+        </div>
+
+        <div class="card">
+          <h2>${L.icon('cards')} Карточки на сегодня</h2>
+          <div class="due-list">
+            ${langs.map((l) => `<div class="due-row">${L.badge(l)}<span class="grow">${L.LANGS[l].name}</span><span class="hint">${t.c[l].fresh ? `${t.c[l].fresh} нов.` : ''}</span><b>${t.c[l].due}</b></div>`).join('') || '<p class="hint">Выбери языки в Настройках.</p>'}
+          </div>
+          <a class="btn ${todayCards ? 'primary' : ''} full" href="#review">${todayCards ? `Повторить · ${todayCards}` : t.tomorrow ? `На сегодня всё 🎉 Завтра: ${t.tomorrow}` : 'Открыть карточки'}</a>
+        </div>
+
+        <div class="card">
+          <h2>${L.icon('star')} Фраза дня</h2>
+          ${p ? L.noteLangs(p).map((l) => `<div class="line">${L.badge(l)}<span class="txt" lang="${l}">${L.esc(p.t[l])}</span><button class="icon-btn" data-speak-note="${p.id}" data-lang="${l}" title="Озвучить">${L.icon('speaker', 16)}</button></div>`).join('')
+            : '<p class="hint">Здесь каждый день будет фраза из твоего блокнота. Добавь первые фразы — через переводчик или быструю запись.</p>'}
+        </div>
+
+        <div class="card">
+          <h2>${L.icon('notes')} Мой прогресс</h2>
+          <div class="stat-grid">
+            <div class="stat"><b>${L.state.notes.length}</b><span>записей в блокноте</span></div>
+            <div class="stat"><b>${day.reviews || 0}</b><span>карточек сегодня</span></div>
+            ${L.LEARN.map((l) => `<div class="stat"><b>${per[l]}</b><span>${L.badge(l)} фраз</span></div>`).join('')}
+          </div>
+        </div>
+      </div>
+
+      <div class="quick-actions">
+        <a class="qa" href="#translate"><span class="qa-ico">${L.icon('translate', 20)}</span><span>Перевести<small>RU ⇄ DE · EN · PL</small></span></a>
+        <a class="qa" href="#notes" data-capture><span class="qa-ico">${L.icon('edit', 20)}</span><span>Быстрая запись<small>как в Телеге</small></span></a>
+        <a class="qa" href="#tutor"><span class="qa-ico">${L.icon('chat', 20)}</span><span>Задание от репетитора<small>${L.badge(s.tutorLang)} уровень ${L.esc(s.levels[s.tutorLang] || '')}</small></span></a>
+      </div>`;
+
+    const cap = el.querySelector('[data-capture]');
+    if (cap) cap.addEventListener('click', () => { L.focusCapture = true; });
+  }
+
+  L.views.home = {
+    mount: (root) => {
+      el = root;
+      L.on('sync', () => { if (!el.hidden) show(); });
+    },
+    show,
+  };
+})();
+
+/* ===== js/view-translate.js ===== */
+/* Lingua · Переводчик: одна фраза → сразу все языки, с разбором от ИИ и сохранением в блокнот */
+(function () {
+  'use strict';
+  const L = window.L;
+  const GENDER = { m: 'м.р.', f: 'ж.р.', n: 'ср.р.', pl: 'мн.ч.' };
+  let el, ta, out, hist, goBtn;
+  let current = null;
+  let busy = false;
+
+  const gtUrl = (text, from, to) =>
+    `https://translate.google.com/?sl=${L.LANGS[from] ? from : 'auto'}&tl=${to || 'en'}&text=${encodeURIComponent(text || '')}&op=translate`;
+
+  function mount(root) {
+    el = root;
+    const s = L.state.settings;
+    el.innerHTML = `
+      <header class="page-head"><div><h1>Переводчик</h1><p class="sub">Пиши на любом из 4 языков — получишь сразу все переводы.</p></div></header>
+      <div class="card tr-input">
+        <div class="row tr-top">
+          <span class="label">Язык текста</span>
+          <div class="seg" id="trSrc">${['auto'].concat(L.ALL).map((l) => `<button type="button" data-src="${l}" class="${s.trSource === l ? 'on' : ''}">${l === 'auto' ? 'Авто' : L.LANGS[l].short}</button>`).join('')}</div>
+        </div>
+        <textarea class="textarea" id="trText" rows="3" spellcheck="true" placeholder="Например: «Эта новая квартира очень большая, но её маленькая кухня довольно старая»"></textarea>
+        <div class="tr-bar">
+          <div class="row" id="trTargets"><span class="label">Перевести на</span>${L.ALL.map((l) => `<button type="button" class="chip lang ${s.trTargets[l] ? 'on' : ''}" data-tgt="${l}" title="${L.LANGS[l].name}">${L.badge(l)}</button>`).join('')}</div>
+          <div class="row">
+            <button type="button" class="btn ghost" id="trClear">Очистить</button>
+            <button type="button" class="btn primary" id="trGo">${L.icon('translate')}Перевести <kbd>Ctrl+Enter</kbd></button>
+          </div>
+        </div>
+      </div>
+      <div id="trOut"></div>
+      <div class="card" id="trHist" style="margin-top:14px" hidden></div>`;
+    ta = L.$('#trText', el);
+    out = L.$('#trOut', el);
+    hist = L.$('#trHist', el);
+    goBtn = L.$('#trGo', el);
+    L.autosize(ta);
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); }
+    });
+    goBtn.addEventListener('click', run);
+    L.$('#trClear', el).addEventListener('click', () => {
+      ta.value = '';
+      ta.dispatchEvent(new Event('input'));
+      current = null;
+      out.innerHTML = '';
+      ta.focus();
+    });
+    L.$('#trSrc', el).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-src]');
+      if (!b) return;
+      s.trSource = b.dataset.src;
+      L.saveSettings();
+      L.$$('#trSrc button', el).forEach((x) => x.classList.toggle('on', x === b));
+    });
+    L.$('#trTargets', el).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-tgt]');
+      if (!b) return;
+      const l = b.dataset.tgt;
+      s.trTargets[l] = !s.trTargets[l];
+      L.saveSettings();
+      b.classList.toggle('on', s.trTargets[l]);
+    });
+    out.addEventListener('click', onOutClick);
+    hist.addEventListener('click', onHistClick);
+  }
+
+  function show() {
+    renderHistory();
+    if (L.finePointer()) setTimeout(() => ta.focus(), 60);
+  }
+
+  /* ---------- Перевод ---------- */
+  async function run() {
+    const text = ta.value.trim();
+    if (!text) { ta.focus(); return; }
+    if (busy) return;
+    const s = L.state.settings;
+    let from = s.trSource === 'auto' ? L.detectLang(text) : s.trSource;
+    if (s.trSource === 'auto' && L.bt.supported()) {
+      const d = await L.bt.detect(text);
+      if (d) from = d;
+    }
+    let targets = L.ALL.filter((l) => s.trTargets[l] && l !== from);
+    if (!targets.length) targets = L.ALL.filter((l) => l !== from);
+    const useBrowser = s.translateEngine !== 'ai' && L.bt.supported();
+    const useAI = s.translateEngine !== 'browser' && L.ai.ready();
+    if (!useBrowser && !useAI) { renderNoEngine(text, from, targets[0]); return; }
+
+    setBusy(true, targets);
+    try {
+      let res = null;
+      if (useBrowser) {
+        try { res = await browserTranslate(text, from, targets); }
+        catch (e) {
+          console.warn('Lingua: переводчик браузера не справился', e);
+          if (!useAI) throw new Error('Встроенный переводчик браузера не справился с этой парой языков. Подключи Gemini в Настройках — он переведёт всё.');
+        }
+      }
+      if (!res) {
+        let aiTargets = targets;
+        if (s.trSource === 'auto') {
+          aiTargets = L.ALL.filter((l) => s.trTargets[l]);
+          if (!aiTargets.length) aiTargets = L.ALL.slice();
+        }
+        res = await aiTranslate(text, s.trSource === 'auto' ? 'auto' : from, aiTargets);
+      }
+      current = Object.assign({ text }, res);
+      render();
+      pushHistory();
+      L.bump('translated');
+    } catch (e) {
+      if (e.name !== 'AbortError') renderError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function browserTranslate(text, from, targets) {
+    if (!L.LANGS[from]) throw new Error('unknown-source');
+    const items = [];
+    for (const to of targets) {
+      const t = await L.bt.translate(text, from, to, (p) => {
+        const pr = L.$('#trProgress', out);
+        if (pr) pr.textContent = `Браузер скачивает языковую модель… ${Math.round((p || 0) * 100)}%`;
+      });
+      items.push({ lang: to, text: String(t || '').trim(), alt: '', note: '', words: [] });
+    }
+    return { detected: from, items, engine: 'browser' };
+  }
+  async function aiTranslate(text, from, targets) {
+    const r = await L.ai.translate({ text, from, targets });
+    if (!r.items.length) throw new Error('ИИ не вернул перевод. Попробуй ещё раз.');
+    return { detected: r.detected, items: r.items, engine: 'ai' };
+  }
+
+  function setBusy(on, targets) {
+    busy = on;
+    goBtn.disabled = on;
+    goBtn.innerHTML = on ? '<span class="spin"></span>Перевожу…' : `${L.icon('translate')}Перевести <kbd>Ctrl+Enter</kbd>`;
+    if (on) {
+      out.innerHTML = `<div class="tr-meta"><span id="trProgress">Перевожу…</span></div>
+        <div class="tr-results">${targets.map((l) => `<div class="card tr-card ${l}"><div class="tr-head">${L.badge(l)}<span>${L.LANGS[l].name}</span></div><div class="skeleton"></div><div class="skeleton short"></div></div>`).join('')}</div>`;
+    }
+  }
+
+  /* ---------- Отрисовка ---------- */
+  function render() {
+    if (!current) { out.innerHTML = ''; return; }
+    const { detected, items, engine, text } = current;
+    const canExplain = engine === 'browser' && L.ai.ready();
+    out.innerHTML = `
+      <div class="tr-meta">
+        <span class="row" style="gap:6px">Текст: ${L.badge(detected) || 'другой язык'}</span>
+        <span>· ${engine === 'browser' ? 'переводчик браузера' : 'ИИ ' + L.esc(L.ai.name())}</span>
+        <span class="grow"></span>
+        ${canExplain ? `<button type="button" class="btn sm" data-act="explain">${L.icon('sparkles', 15)}Разбор от ИИ</button>` : ''}
+        <a class="btn sm ghost" target="_blank" rel="noopener" href="${L.esc(gtUrl(text, detected, items[0] && items[0].lang))}">${L.icon('external', 15)}Google</a>
+        <button type="button" class="btn sm primary" data-act="save">${L.icon('star', 15)}В блокнот</button>
+      </div>
+      <div class="tr-results">${items.map(cardHTML).join('')}</div>`;
+  }
+  function cardHTML(it, i) {
+    return `<div class="card tr-card ${it.lang}">
+      <div class="tr-head">${L.badge(it.lang)}<span>${L.LANGS[it.lang].name}</span><span class="grow"></span>
+        <button type="button" class="icon-btn" data-act="say" data-i="${i}" title="Озвучить">${L.icon('speaker')}</button>
+        <button type="button" class="icon-btn txt" data-act="slow" data-i="${i}" title="Медленно">0.7×</button>
+        <button type="button" class="icon-btn" data-act="copy" data-i="${i}" title="Копировать">${L.icon('copy')}</button>
+      </div>
+      <div class="tr-text" lang="${it.lang}">${L.esc(it.text)}</div>
+      ${it.alt ? `<div class="tr-alt">Ещё можно: <span lang="${it.lang}">${L.esc(it.alt)}</span></div>` : ''}
+      ${it.note ? `<div class="tr-note">💡 ${L.esc(it.note)}</div>` : ''}
+      ${it.words && it.words.length ? `<div class="words">${it.words.map((w, j) => `<button type="button" class="word" data-act="word" data-i="${i}" data-j="${j}" title="Добавить слово в блокнот">${w.gender ? `<span class="g g-${w.gender}">${GENDER[w.gender]}</span>` : ''}<span lang="${it.lang}">${L.esc(w.base)}</span><span class="hint">— ${L.esc(w.ru)}</span>${L.icon('plus', 14)}</button>`).join('')}</div>` : ''}
+    </div>`;
+  }
+  function renderError(e) {
+    out.innerHTML = `<div class="card notice bad" style="margin-top:14px">
+      <b>Не получилось перевести.</b>
+      <p>${L.esc(e.message || String(e))}</p>
+      <div class="row">
+        ${e.needSetup ? '<a class="btn primary" href="#settings">Открыть настройки</a>' : '<button type="button" class="btn" data-act="retry">Ещё раз</button>'}
+        <a class="btn ghost" target="_blank" rel="noopener" href="${L.esc(gtUrl(ta.value.trim(), 'auto', 'en'))}">${L.icon('external', 15)}Открыть в Google Переводчике</a>
+      </div>
+    </div>`;
+  }
+  function renderNoEngine(text, from, to) {
+    out.innerHTML = `<div class="card notice" style="margin-top:14px">
+      <b>Нужен переводчик</b>
+      <p>В этом браузере нет встроенного переводчика, а ИИ ещё не подключён. Подключи бесплатный Gemini — это 2 минуты.</p>
+      <div class="row">
+        <a class="btn primary" href="#settings">Подключить Gemini</a>
+        <a class="btn" target="_blank" rel="noopener" href="${L.esc(gtUrl(text, from, to))}">${L.icon('external', 15)}Открыть в Google Переводчике</a>
+      </div>
+    </div>`;
+  }
+
+  /* ---------- Действия ---------- */
+  function onOutClick(e) {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'retry') { run(); return; }
+    if (!current) return;
+    const it = current.items[Number(b.dataset.i)];
+    if (act === 'say' && it) L.speech.speak(it.text, it.lang, { btn: b });
+    else if (act === 'slow' && it) L.speech.speak(it.text, it.lang, { btn: b, slow: true });
+    else if (act === 'copy' && it) L.copy(it.text);
+    else if (act === 'save') save(b);
+    else if (act === 'explain') explain(b);
+    else if (act === 'word' && it) addWord(it, it.words[Number(b.dataset.j)], b);
+  }
+
+  async function explain(b) {
+    if (busy || !current) return;
+    b.disabled = true;
+    b.innerHTML = '<span class="spin"></span>Разбираю…';
+    try {
+      const r = await aiTranslate(current.text, current.detected, current.items.map((i) => i.lang));
+      current = Object.assign({ text: current.text }, r);
+      render();
+      pushHistory();
+    } catch (e) {
+      L.toast(e.message, 'error', 7000);
+      b.disabled = false;
+      b.innerHTML = `${L.icon('sparkles', 15)}Разбор от ИИ`;
+    }
+  }
+
+  function save(b, force) {
+    const t = {};
+    if (L.LANGS[current.detected]) t[current.detected] = current.text;
+    current.items.forEach((it) => { t[it.lang] = it.text; });
+    if (!force && L.textIndex().has(L.normText(current.text))) {
+      L.toast('Эта фраза уже есть в блокноте.', 'info', 5000, { label: 'Сохранить ещё раз', onClick: () => save(b, true) });
+      return;
+    }
+    const note = current.items.filter((it) => it.note).map((it) => `${L.LANGS[it.lang].short}: ${it.note}`).join('\n');
+    L.addNote({ t, note, src: 'translator' });
+    b.disabled = true;
+    b.innerHTML = `${L.icon('check', 15)}В блокноте`;
+    L.toast('Сохранено в блокнот ⭐', 'ok', 3500, { label: 'Открыть', onClick: () => { location.hash = '#notes'; } });
+  }
+
+  function addWord(it, w, b) {
+    if (!w || b.classList.contains('added')) return;
+    const t = { [it.lang]: w.base || w.word };
+    if (w.ru) t.ru = w.ru;
+    const parts = [];
+    if (w.gender) parts.push(`Род: ${GENDER[w.gender]}`);
+    if (w.word && w.word !== w.base) parts.push(`в тексте: ${w.word}`);
+    L.addNote({ t, note: parts.join(' · '), tags: ['слово'], src: 'translator' });
+    b.classList.add('added');
+    L.toast(`«${w.base}» — в блокноте`, 'ok', 2000);
+  }
+
+  /* ---------- История ---------- */
+  function pushHistory() {
+    const h = L.state.history;
+    const entry = { text: current.text, detected: current.detected, items: current.items, engine: current.engine, at: new Date().toISOString() };
+    const i = h.findIndex((x) => x.text === entry.text);
+    if (i >= 0) h.splice(i, 1);
+    h.unshift(entry);
+    if (h.length > 30) h.length = 30;
+    L.saveHistory();
+    renderHistory();
+  }
+  function renderHistory() {
+    const h = L.state.history;
+    hist.hidden = !h.length;
+    if (!h.length) return;
+    hist.innerHTML = `
+      <div class="row between"><h2 style="margin:0">Недавние переводы</h2><button type="button" class="btn sm ghost" data-h="clear">Очистить</button></div>
+      <div class="hist-list" style="margin-top:8px">${h.slice(0, 8).map((x, i) => `<button type="button" class="hist-item" data-h="${i}">${L.badge(x.detected)}<span class="ellipsis">${L.esc(x.text)}</span><span class="hint nowrap">→ ${x.items.map((it) => L.LANGS[it.lang].short).join(' · ')}</span></button>`).join('')}</div>`;
+  }
+  function onHistClick(e) {
+    const b = e.target.closest('[data-h]');
+    if (!b) return;
+    if (b.dataset.h === 'clear') {
+      L.state.history = [];
+      L.saveHistory();
+      renderHistory();
+      return;
+    }
+    const x = L.state.history[Number(b.dataset.h)];
+    if (!x) return;
+    ta.value = x.text;
+    ta.dispatchEvent(new Event('input'));
+    current = { text: x.text, detected: x.detected, items: x.items, engine: x.engine };
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  L.views.translate = { mount, show };
+})();
+
+/* ===== js/view-notes.js ===== */
+/* Lingua · Блокнот: быстрая запись как в Телеге, поиск, метки, «дополнить переводы», импорт из Telegram */
+(function () {
+  'use strict';
+  const L = window.L;
+  const SRC = { translator: 'из переводчика', quick: 'быстрая запись', telegram: 'из Телеги', tutor: 'от репетитора' };
+  const state = { q: '', f: 'all', tag: '', limit: 60 };
+  let el, list, capTa, capPrev, moreBtn, fitCap;
+
+  function mount(root) {
+    el = root;
+    el.innerHTML = `
+      <header class="page-head">
+        <div><h1>Блокнот</h1><p class="sub" id="nCount"></p></div>
+        <span class="grow"></span>
+        <div class="row">
+          <button type="button" class="btn" id="nImport">${L.icon('upload')}Импорт из Телеги</button>
+          <button type="button" class="btn primary" id="nNew">${L.icon('plus')}Новая запись</button>
+        </div>
+      </header>
+      <div class="card capture-card">
+        <div class="capture">
+          <textarea class="textarea" id="cap" rows="1" spellcheck="true" placeholder="Быстрая запись, как в Телеге: каждая строка — свой язык. Например:&#10;I tend to put off important tasks.&#10;Ich neige dazu, wichtige Aufgaben aufzuschieben."></textarea>
+          <button type="button" class="send-btn" id="capSend" title="Сохранить (Enter)" aria-label="Сохранить">${L.icon('send', 20)}</button>
+        </div>
+        <div class="cap-foot"><div class="cap-preview" id="capPrev"></div><span class="hint">Enter — сохранить · Shift+Enter — новая строка · язык строки определится сам</span></div>
+      </div>
+      <div class="toolbar">
+        <label class="search">${L.icon('search')}<input class="input" id="nSearch" type="search" placeholder="Поиск по всем языкам и комментариям…" autocomplete="off"></label>
+        <div class="filters" id="nFilters"></div>
+      </div>
+      <div class="bulk" id="nBulk"></div>
+      <div class="notes-list" id="nList"></div>
+      <div class="center"><button type="button" class="btn" id="nMore" hidden>Показать ещё</button></div>`;
+
+    list = L.$('#nList', el);
+    capTa = L.$('#cap', el);
+    capPrev = L.$('#capPrev', el);
+    moreBtn = L.$('#nMore', el);
+    fitCap = L.autosize(capTa);
+
+    capTa.addEventListener('input', previewCapture);
+    capTa.addEventListener('keydown', (e) => {
+      // на телефоне Enter — новая строка, сохранение — кнопкой
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && L.finePointer()) { e.preventDefault(); saveCapture(); }
+    });
+    if (!L.finePointer()) {
+      capTa.placeholder = 'Быстрая запись: каждая строка — свой язык. Сохранить — кнопкой ↑';
+      L.$('.cap-foot .hint', el).textContent = 'Язык каждой строки определится сам';
+    }
+    L.$('#capSend', el).addEventListener('click', saveCapture);
+    L.$('#nNew', el).addEventListener('click', () => L.editNote(null));
+    L.$('#nImport', el).addEventListener('click', () => L.importTelegram());
+    L.$('#nSearch', el).addEventListener('input', (e) => { state.q = e.target.value; state.limit = 60; render(); });
+    L.$('#nFilters', el).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-f]');
+      if (!b) return;
+      state.f = b.dataset.f;
+      state.limit = 60;
+      render();
+    });
+    L.$('#nFilters', el).addEventListener('change', (e) => {
+      if (e.target.id === 'nTag') { state.tag = e.target.value; state.limit = 60; render(); }
+    });
+    moreBtn.addEventListener('click', () => { state.limit += 60; render(); });
+    list.addEventListener('click', onListClick);
+    L.$('#nBulk', el).addEventListener('click', (e) => { if (e.target.closest('[data-bulk]')) L.fillMissingDialog(filtered()); });
+
+    L.on('notes', () => { if (!el.hidden) render(); });
+  }
+
+  function show() {
+    render();
+    if (L.focusCapture) {
+      L.focusCapture = false;
+      setTimeout(() => capTa.focus(), 60);
+    }
+  }
+
+  /* ---------- Быстрая запись ---------- */
+  function previewCapture() {
+    const p = L.parseCapture(capTa.value);
+    capPrev.innerHTML = p.langs.map((l) => `<span class="chip">${L.badge(l)}<span class="ellipsis" style="max-width:220px">${L.esc(p.t[l].split('\n')[0])}</span></span>`).join('');
+  }
+  function saveCapture() {
+    const text = capTa.value.trim();
+    if (!text) { capTa.focus(); return; }
+    const p = L.parseCapture(text);
+    if (!p.langs.length) return;
+    const n = L.addNote({ t: p.t, src: 'quick' });
+    capTa.value = '';
+    fitCap();
+    previewCapture();
+    const miss = L.needLangs().filter((l) => !n.t[l]);
+    const langs = p.langs.map((l) => L.LANGS[l].short).join(' + ');
+    if (miss.length && L.ai.ready()) {
+      L.toast(`Записано: ${langs}`, 'ok', 6000, { label: `✨ Дополнить ${miss.map((l) => L.LANGS[l].short).join(', ')}`, onClick: () => fillOne(n.id) });
+    } else {
+      L.toast(`Записано: ${langs}`, 'ok', 2500);
+    }
+  }
+
+  /* ---------- Список ---------- */
+  function filtered() {
+    const q = L.normText(state.q);
+    const need = L.needLangs();
+    return L.state.notes
+      .filter((n) => {
+        if (state.f === 'missing') { if (!need.some((l) => !n.t[l])) return false; }
+        else if (state.f !== 'all' && !n.t[state.f]) return false;
+        if (state.tag && !n.tags.includes(state.tag)) return false;
+        if (q) {
+          const hay = L.normText(L.ALL.map((l) => n.t[l]).join(' ') + ' ' + n.note + ' ' + n.tags.join(' '));
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
+  }
+
+  function hl(text) {
+    const q = state.q.trim();
+    const s = String(text || '');
+    if (!q) return L.esc(s);
+    const low = s.toLowerCase(), ql = q.toLowerCase();
+    let out = '', i = 0, k;
+    while ((k = low.indexOf(ql, i)) >= 0) {
+      out += L.esc(s.slice(i, k)) + '<mark>' + L.esc(s.slice(k, k + q.length)) + '</mark>';
+      i = k + q.length;
+    }
+    return out + L.esc(s.slice(i));
+  }
+
+  function noteHTML(n) {
+    const langs = L.noteLangs(n);
+    const miss = L.needLangs().filter((l) => !n.t[l]);
+    const cards = L.srs.langsOf(n).filter((l) => n.srs && n.srs[l]);
+    return `<article class="note" data-id="${n.id}">
+      <div class="note-lines">
+        ${langs.map((l) => `<div class="line">${L.badge(l)}<span class="txt" lang="${l}">${hl(n.t[l])}</span><button type="button" class="icon-btn" data-speak-note="${n.id}" data-lang="${l}" title="Озвучить">${L.icon('speaker', 16)}</button></div>`).join('')}
+        ${langs.length ? '' : '<div class="hint">Только комментарий</div>'}
+      </div>
+      ${n.note ? `<div class="note-comment">${hl(n.note)}</div>` : ''}
+      <footer class="note-foot">
+        ${n.tags.map((t) => `<button type="button" class="tag" data-tag="${L.esc(t)}">#${L.esc(t)}</button>`).join('')}
+        <span>${L.esc(L.fmtDate(n.created))}${SRC[n.src] ? ' · ' + SRC[n.src] : ''}</span>
+        ${cards.map((l) => `<span class="lvl-pill" title="Карточка ${L.LANGS[l].short}: ступень ${n.srs[l].lvl} из ${L.srs.MAX}, повтор ${L.fmtIn(L.daysUntil(n.srs[l].due))}">${L.LANGS[l].short} · ${n.srs[l].lvl}</span>`).join('')}
+        <span class="grow"></span>
+        ${miss.length && langs.length ? `<button type="button" class="btn sm ghost missing" data-act="fill" title="Дополнить переводы через ИИ">${L.icon('sparkles', 15)}нет ${miss.map((l) => L.LANGS[l].short).join(', ')}</button>` : ''}
+        <button type="button" class="icon-btn" data-act="edit" title="Изменить">${L.icon('edit', 16)}</button>
+        <button type="button" class="icon-btn" data-act="del" title="Удалить">${L.icon('trash', 16)}</button>
+      </footer>
+    </article>`;
+  }
+
+  function render() {
+    const all = L.state.notes;
+    const items = filtered();
+    const tags = [...new Set(all.flatMap((n) => n.tags))].sort();
+    if (state.tag && !tags.includes(state.tag)) state.tag = '';
+    const need = L.needLangs();
+    const missingCount = all.filter((n) => L.noteLangs(n).length && need.some((l) => !n.t[l])).length;
+    L.$('#nCount', el).textContent = all.length ? `${all.length} ${L.plural(all.length, ['запись', 'записи', 'записей'])}` : 'Пока пусто';
+    const chip = (f, label) => `<button type="button" class="chip ${state.f === f ? 'on' : ''}" data-f="${f}">${label}</button>`;
+    L.$('#nFilters', el).innerHTML =
+      chip('all', 'Все') + L.LEARN.map((l) => chip(l, L.badge(l))).join('') +
+      (missingCount ? chip('missing', `Без перевода · ${missingCount}`) : '') +
+      (tags.length ? `<select class="select sm" id="nTag" aria-label="Метка"><option value="">Все метки</option>${tags.map((t) => `<option value="${L.esc(t)}" ${state.tag === t ? 'selected' : ''}>#${L.esc(t)}</option>`).join('')}</select>` : '');
+    const toFill = items.filter((n) => L.noteLangs(n).length && need.some((l) => !n.t[l]));
+    L.$('#nBulk', el).innerHTML = state.f === 'missing' && toFill.length && L.ai.ready()
+      ? `<div class="notice row between"><span>Дополнить переводы для <b>${toFill.length}</b> ${L.plural(toFill.length, ['записи', 'записей', 'записей'])} разом — ИИ сделает это пачками по 8.</span><button type="button" class="btn sm primary" data-bulk>${L.icon('sparkles', 15)}Дополнить все</button></div>`
+      : '';
+
+    if (!all.length) {
+      list.innerHTML = `<div class="card empty"><div class="big">📒</div><h2>Блокнот пуст</h2><p>Пиши фразы в поле выше — как в «Избранном» Телеги.<br>Или перенеси старые заметки: кнопка «Импорт из Телеги».</p></div>`;
+      moreBtn.hidden = true;
+      return;
+    }
+    if (!items.length) {
+      list.innerHTML = '<div class="card empty"><div class="big">🔎</div><p>Ничего не нашлось.</p></div>';
+      moreBtn.hidden = true;
+      return;
+    }
+    list.innerHTML = items.slice(0, state.limit).map(noteHTML).join('');
+    moreBtn.hidden = items.length <= state.limit;
+    moreBtn.textContent = `Показать ещё (${items.length - state.limit})`;
+  }
+
+  function onListClick(e) {
+    const tagBtn = e.target.closest('[data-tag]');
+    if (tagBtn) { state.tag = tagBtn.dataset.tag; render(); return; }
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const card = b.closest('[data-id]');
+    const id = card && card.dataset.id;
+    const n = L.noteById(id);
+    if (!n) return;
+    if (b.dataset.act === 'edit') L.editNote(n);
+    else if (b.dataset.act === 'del') {
+      const removed = L.deleteNote(id);
+      L.toast('Запись удалена', 'info', 6000, { label: 'Вернуть', onClick: () => L.restoreNote(removed) });
+    } else if (b.dataset.act === 'fill') fillOne(id, b);
+  }
+
+  /* ---------- Дополнить переводы ---------- */
+  function needAI() {
+    L.toast('Для этого нужен ИИ. Подключи бесплатный Gemini в Настройках.', 'error', 6000, { label: 'Открыть', onClick: () => { location.hash = '#settings'; } });
+  }
+  const have = (t) => { const o = {}; L.ALL.forEach((l) => { if (t[l]) o[l] = t[l]; }); return o; };
+
+  async function fillOne(id, btn) {
+    if (!L.ai.ready()) { needAI(); return; }
+    const n = L.noteById(id);
+    if (!n) return;
+    const need = L.needLangs().filter((l) => !n.t[l]);
+    if (!need.length) return;
+    if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>ИИ переводит…'; }
+    try {
+      const [r] = await L.ai.fill([{ have: have(n.t), need }]);
+      if (!r || !Object.keys(r).length) throw new Error('ИИ не вернул перевод. Попробуй ещё раз.');
+      L.updateNote(id, { t: r });
+      L.toast(`Добавлено: ${Object.keys(r).map((l) => L.LANGS[l].short).join(', ')} ✨`, 'ok');
+    } catch (e) {
+      L.toast(e.message, 'error', 8000);
+      if (btn && btn.isConnected) render();
+    }
+  }
+  L.fillOne = fillOne;
+
+  L.fillMissingDialog = function (notes) {
+    if (!L.ai.ready()) { needAI(); return; }
+    const pool = notes.filter((n) => L.noteLangs(n).length);
+    const body = document.createElement('div');
+    const langs = L.needLangs();
+    body.innerHTML = `
+      <p>Какие языки дописать в записи, где их нет?</p>
+      <div class="row" style="margin-bottom:12px">${langs.map((l) => `<label class="check"><input type="checkbox" data-l="${l}" checked> ${L.badge(l)} ${L.LANGS[l].name}</label>`).join('')}</div>
+      <p class="hint" data-est></p>`;
+    const est = body.querySelector('[data-est]');
+    const chosen = () => L.$$('[data-l]', body).filter((x) => x.checked).map((x) => x.dataset.l);
+    const jobs = () => pool.map((n) => ({ id: n.id, have: have(n.t), need: chosen().filter((l) => !n.t[l]) })).filter((j) => j.need.length);
+    const upd = () => {
+      const j = jobs();
+      est.textContent = `Записей: ${j.length}. Запросов к ИИ: ~${Math.ceil(j.length / 8)} (бесплатный лимит Gemini — несколько десятков в день).`;
+    };
+    body.addEventListener('change', upd);
+    upd();
+    L.modal({
+      title: 'Дополнить переводы ✨',
+      body,
+      actions: [
+        { label: 'Отмена' },
+        { label: 'Начать', kind: 'primary', onClick: () => { const j = jobs(); if (!j.length) { L.toast('Нечего дополнять', 'info'); return; } runFill(j); } },
+      ],
+    });
+  };
+
+  async function runFill(jobs) {
+    const body = document.createElement('div');
+    body.innerHTML = `<p>Готово <b data-done>0</b> из ${jobs.length}</p><div class="progress"><i data-bar style="width:0%"></i></div><p class="hint" data-err></p>`;
+    let stop = false;
+    const m = L.modal({ title: 'ИИ дописывает переводы…', body, actions: [{ label: 'Остановить', onClick: () => { stop = true; } }], onClose: () => { stop = true; } });
+    let done = 0, ok = 0;
+    for (let i = 0; i < jobs.length && !stop; i += 8) {
+      const batch = jobs.slice(i, i + 8);
+      try {
+        const res = await L.ai.fill(batch.map((b) => ({ have: b.have, need: b.need })));
+        const now = new Date().toISOString();
+        res.forEach((r, k) => {
+          const n = L.noteById(batch[k].id);
+          if (n && r && Object.keys(r).length) { n.t = L.cleanT(Object.assign({}, n.t, r)); n.updated = now; ok++; }
+        });
+        L.saveNotes();
+      } catch (e) {
+        body.querySelector('[data-err]').textContent = e.message;
+        stop = true;
+        L.toast(`Остановлено: ${e.message}`, 'error', 9000);
+        break;
+      }
+      done += batch.length;
+      body.querySelector('[data-done]').textContent = done;
+      body.querySelector('[data-bar]').style.width = Math.round((100 * done) / jobs.length) + '%';
+      if (i + 8 < jobs.length && !stop) await L.sleep(1500);
+    }
+    m.close();
+    if (ok) L.toast(`Дополнено записей: ${ok} ✨`, 'ok', 5000);
+  }
+
+  /* ---------- Создание и правка записи ---------- */
+  L.editNote = function (n, { title, src = 'manual', draft } = {}) {
+    const isNew = !n || !n.id;
+    const d = n || draft || { t: {}, note: '', tags: [] };
+    const t = d.t || {};
+    const body = document.createElement('div');
+    const cards = !isNew ? L.srs.langsOf(n).filter((l) => n.srs && n.srs[l]) : [];
+    body.innerHTML = `
+      ${L.ALL.map((l) => `<label class="field"><span>${L.badge(l)} ${L.LANGS[l].name}</span><textarea class="textarea" rows="2" data-l="${l}" lang="${l}">${L.esc(t[l] || '')}</textarea></label>`).join('')}
+      <label class="field"><span>Комментарий — правило, пример, откуда фраза</span><textarea class="textarea" rows="3" data-f="note">${L.esc(d.note || '')}</textarea></label>
+      <label class="field"><span>Метки через запятую</span><input class="input" data-f="tags" value="${L.esc((d.tags || []).join(', '))}" placeholder="грамматика, работа, дисциплина"></label>
+      ${cards.length ? `<div class="field"><span>Карточки</span>${cards.map((l) => `<div class="row" style="justify-content:space-between">${L.badge(l)}<span class="hint grow">ступень ${n.srs[l].lvl} из ${L.srs.MAX} · повтор ${L.fmtIn(L.daysUntil(n.srs[l].due))}</span><button type="button" class="btn sm ghost" data-reset="${l}">Начать заново</button></div>`).join('')}</div>` : ''}`;
+    body.addEventListener('click', (e) => {
+      const r = e.target.closest('[data-reset]');
+      if (!r) return;
+      L.srs.reset(n.id, r.dataset.reset);
+      r.closest('.row').remove();
+      L.toast('Карточка начнётся заново', 'ok', 2000);
+    });
+    const collect = () => {
+      const tt = {};
+      L.$$('[data-l]', body).forEach((x) => { tt[x.dataset.l] = x.value; });
+      return { t: tt, note: L.$('[data-f=note]', body).value, tags: L.$('[data-f=tags]', body).value };
+    };
+    const actions = [];
+    if (L.ai.ready()) {
+      actions.push({
+        html: `${L.icon('sparkles', 15)}Дополнить пустые`,
+        keepOpen: true,
+        onClick: async ({ button }) => {
+          const v = collect();
+          const filled = have(v.t);
+          const need = L.ALL.filter((l) => !String(v.t[l] || '').trim());
+          if (!Object.keys(filled).length) { L.toast('Сначала напиши фразу хотя бы на одном языке', 'info'); return; }
+          if (!need.length) { L.toast('Все языки уже заполнены', 'info'); return; }
+          button.disabled = true;
+          button.innerHTML = '<span class="spin"></span>Перевожу…';
+          try {
+            const [r] = await L.ai.fill([{ have: filled, need }]);
+            Object.keys(r || {}).forEach((l) => { const f = L.$(`[data-l="${l}"]`, body); if (f && !f.value.trim()) f.value = r[l]; });
+          } catch (e) { L.toast(e.message, 'error', 8000); }
+          button.disabled = false;
+          button.innerHTML = `${L.icon('sparkles', 15)}Дополнить пустые`;
+        },
+      });
+    }
+    actions.push({ label: 'Отмена' });
+    actions.push({
+      label: 'Сохранить',
+      kind: 'primary',
+      onClick: () => {
+        const v = collect();
+        if (!Object.values(v.t).some((x) => x.trim()) && !v.note.trim()) { L.toast('Запись пустая', 'error'); return false; }
+        if (isNew) L.addNote({ t: v.t, note: v.note, tags: v.tags, src });
+        else L.updateNote(n.id, v);
+        L.toast(isNew ? 'Записано в блокнот ⭐' : 'Сохранено', 'ok', 2000);
+        return true;
+      },
+    });
+    L.modal({ title: title || (isNew ? 'Новая запись' : 'Изменить запись'), body, actions });
+  };
+
+  /* ---------- Импорт из Telegram (Избранное → JSON) ---------- */
+  const tgText = (t) => (typeof t === 'string' ? t : Array.isArray(t) ? t.map((x) => (typeof x === 'string' ? x : (x && x.text) || '')).join('') : '');
+  function parseTelegram(json) {
+    let msgs = json && json.messages;
+    if (!msgs && json && json.chats && Array.isArray(json.chats.list)) {
+      const saved = json.chats.list.find((c) => c.type === 'saved_messages') || json.chats.list[0];
+      msgs = saved && saved.messages;
+    }
+    if (!Array.isArray(msgs)) return [];
+    const idx = L.textIndex();
+    const items = [];
+    msgs.forEach((m) => {
+      if (!m || m.type !== 'message') return;
+      const text = tgText(m.text).trim();
+      if (!text) return;
+      const p = L.parseCapture(text);
+      if (!p.langs.length) return;
+      const dup = p.langs.some((l) => idx.has(L.normText(p.t[l])));
+      items.push({ date: String(m.date || ''), t: p.t, langs: p.langs, dup, on: !dup });
+    });
+    items.reverse();
+    items.forEach((it, i) => { it.i = i; });
+    return items;
+  }
+
+  L.importTelegram = function () {
+    const body = document.createElement('div');
+    body.innerHTML = `
+      <ol class="steps">
+        <li>Открой <b>Telegram Desktop</b> на компьютере → чат <b>«Избранное»</b>.</li>
+        <li>Нажми <b>⋮</b> вверху справа → <b>«Экспорт истории чата»</b>.</li>
+        <li>Сними галочки с фото, видео и файлов. Формат — <b>«Машиночитаемый JSON»</b> → «Экспортировать».</li>
+        <li>Выбери здесь файл <b>result.json</b> из папки экспорта. Файл никуда не отправляется — читается только этим браузером.</li>
+      </ol>
+      <label class="btn primary file-btn">${L.icon('upload')}Выбрать result.json<input type="file" accept=".json,application/json" hidden></label>
+      <div data-area></div>`;
+    const m = L.modal({ title: 'Импорт из Telegram', body, wide: true });
+    body.querySelector('input[type=file]').addEventListener('change', async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      let json;
+      try { json = JSON.parse(await f.text()); }
+      catch (err) { L.toast('Не получилось прочитать файл. Нужен result.json в формате JSON.', 'error', 7000); return; }
+      const items = parseTelegram(json);
+      if (!items.length) { L.toast('В файле не нашлось текстовых сообщений.', 'error', 6000); return; }
+      body.querySelector('.steps').remove();
+      body.querySelector('.file-btn').remove();
+      preview(items, body.querySelector('[data-area]'), m);
+    });
+  };
+
+  function preview(items, area, m) {
+    let only2 = false, from = '';
+    const visible = () => items.filter((it) => (!only2 || it.langs.length >= 2) && (!from || it.date.slice(0, 10) >= from));
+    const draw = () => {
+      const vis = visible();
+      const sel = vis.filter((it) => it.on).length;
+      area.innerHTML = `
+        <div class="row imp-tools">
+          <b>Сообщений: ${items.length}</b><span class="hint">уже в блокноте: ${items.filter((i) => i.dup).length}</span><span class="grow"></span>
+          <label class="check"><input type="checkbox" data-x="only2" ${only2 ? 'checked' : ''}> только где 2+ языка</label>
+          <label class="check">с даты <input type="date" class="input sm" data-x="from" value="${from}"></label>
+          <button type="button" class="btn sm ghost" data-x="all">Отметить все</button>
+          <button type="button" class="btn sm ghost" data-x="none">Снять все</button>
+        </div>
+        <div class="imp-list">${vis.slice(0, 600).map((it) => `
+          <label class="imp-item ${it.dup ? 'dup' : ''}"><input type="checkbox" data-i="${it.i}" ${it.on ? 'checked' : ''}>
+            <div class="grow">${it.langs.map((l) => `<div class="line sm">${L.badge(l)}<span class="txt">${L.esc(it.t[l])}</span></div>`).join('')}</div>
+            <span class="hint nowrap">${L.esc(it.date.slice(0, 10))}${it.dup ? '<br>уже есть' : ''}</span>
+          </label>`).join('')}${vis.length > 600 ? `<p class="hint" style="padding:10px 12px">…и ещё ${vis.length - 600} (импортируются тоже, если отмечены)</p>` : ''}</div>
+        <div class="row between imp-foot">
+          <span class="hint">Сними галочки с личного (пароли, адреса, ссылки) — это блокнот для языков.</span>
+          <button type="button" class="btn primary" data-x="go" ${sel ? '' : 'disabled'}>Импортировать ${sel}</button>
+        </div>`;
+    };
+    const updateGo = () => {
+      const sel = visible().filter((it) => it.on).length;
+      const go = area.querySelector('[data-x="go"]');
+      if (go) { go.disabled = !sel; go.textContent = `Импортировать ${sel}`; }
+    };
+    area.addEventListener('change', (e) => {
+      const x = e.target;
+      if (x.dataset.i != null) { items[Number(x.dataset.i)].on = x.checked; updateGo(); }
+      else if (x.dataset.x === 'only2') { only2 = x.checked; draw(); }
+      else if (x.dataset.x === 'from') { from = x.value; draw(); }
+    });
+    area.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-x]');
+      if (!b) return;
+      const act = b.dataset.x;
+      if (act === 'all') { visible().forEach((it) => { it.on = true; }); draw(); }
+      else if (act === 'none') { visible().forEach((it) => { it.on = false; }); draw(); }
+      else if (act === 'go') {
+        const chosen = visible().filter((it) => it.on);
+        const now = new Date().toISOString();
+        const notes = chosen.map((it) => {
+          const dt = new Date(it.date);
+          return { id: L.uid(), created: isNaN(dt) ? now : dt.toISOString(), updated: now, t: L.cleanT(it.t), note: '', tags: ['telegram'], src: 'telegram', srs: {} };
+        });
+        L.state.notes.push(...notes);
+        L.saveNotes();
+        m.close();
+        const need = L.needLangs();
+        const miss = notes.filter((n) => need.some((l) => !n.t[l])).length;
+        L.toast(`Импортировано: ${notes.length} ✅`, 'ok', 8000, miss && L.ai.ready()
+          ? { label: `✨ Дополнить переводы (${miss})`, onClick: () => { L.notesFilter('missing'); L.fillMissingDialog(notes.map((n) => L.noteById(n.id)).filter(Boolean)); } }
+          : undefined);
+        if (location.hash !== '#notes') location.hash = '#notes';
+      }
+    });
+    draw();
+  }
+
+  L.notesFilter = (f) => { state.f = f; state.limit = 60; if (el && !el.hidden) render(); };
+
+  L.views.notes = { mount, show };
+})();
+
+/* ===== js/view-review.js ===== */
+/* Lingua · Карточки: вспомни фразу на изучаемом языке, оцени себя — следующий показ через 1/3/7/21… дней */
+(function () {
+  'use strict';
+  const L = window.L;
+  const GRADES = ['Не помню', 'Трудно', 'Помню', 'Легко'];
+  let el;
+  let mode = 'start';
+  let queue = [], pos = 0, done = 0, remembered = 0, revealed = false, current = null;
+  let sessionLangs = null;
+  let requeued = {};
+
+  function mount(root) {
+    el = root;
+    document.addEventListener('keydown', onKey);
+    el.addEventListener('click', onClick);
+    el.addEventListener('change', (e) => {
+      const x = e.target;
+      if (x.dataset.l) {
+        const set = new Set(sessionLangs);
+        if (x.checked) set.add(x.dataset.l); else set.delete(x.dataset.l);
+        sessionLangs = L.LEARN.filter((l) => set.has(l));
+        renderStart();
+      }
+    });
+  }
+  function show() {
+    if (mode === 'session' && pos < queue.length) renderCard();
+    else { mode = 'start'; renderStart(); }
+  }
+
+  /* ---------- Стартовый экран ---------- */
+  function renderStart() {
+    const s = L.state.settings;
+    const langs = L.LEARN.filter((l) => s.learn[l]);
+    if (!sessionLangs) sessionLangs = langs.slice();
+    sessionLangs = sessionLangs.filter((l) => langs.includes(l));
+    const t = L.srs.dueTotal();
+    const n = L.srs.buildQueue(sessionLangs).length;
+    const lonely = L.state.notes.filter((x) => L.noteLangs(x).length === 1).length;
+    const hasCards = L.LEARN.some((l) => t.c[l].total > 0);
+
+    el.innerHTML = `
+      <header class="page-head"><div><h1>Карточки</h1><p class="sub">Интервальное повторение: 1 → 3 → 7 → 21 → 45 дней…</p></div></header>
+      <div class="card">
+        <h2>Что повторяем</h2>
+        <div class="review-langs">
+          ${langs.map((l) => `<label class="rl ${sessionLangs.includes(l) ? 'on' : ''}"><input type="checkbox" data-l="${l}" ${sessionLangs.includes(l) ? 'checked' : ''}>${L.badge(l)}<span class="grow">${L.LANGS[l].name}</span><span><b>${t.c[l].due}</b> <span class="hint">к повтору</span></span><span class="hint nowrap">${t.c[l].fresh} нов.</span></label>`).join('') || '<p class="hint">Все языки выключены — включи их в Настройках.</p>'}
+        </div>
+        <div class="row between">
+          <span class="hint">Новых в день: ${s.newPerDay}, сегодня осталось ${L.srs.newLeft()} · <a href="#settings">изменить</a></span>
+          <button type="button" class="btn primary lg" data-act="start" ${n ? '' : 'disabled'}>${n ? `Начать · ${n}` : 'Нет карточек'}</button>
+        </div>
+      </div>
+      ${n ? '' : hasCards
+        ? `<div class="card empty"><div class="big">🎉</div><h2>На сегодня всё повторено</h2><p>${t.tomorrow ? `Завтра придут ${t.tomorrow} ${L.plural(t.tomorrow, ['карточка', 'карточки', 'карточек'])}.` : 'Добавляй новые фразы — они станут карточками.'}</p></div>`
+        : `<div class="card empty"><div class="big">🃏</div><h2>Пока нет карточек</h2><p>Каждая фраза в блокноте, у которой есть перевод, становится карточкой.<br>Добавь фразы через <a href="#translate">переводчик</a> или <a href="#notes">быструю запись</a>.</p></div>`}
+      ${lonely ? `<div class="card notice row between"><span>${lonely} ${L.plural(lonely, ['запись', 'записи', 'записей'])} на одном языке не ${lonely === 1 ? 'попадает' : 'попадают'} в карточки — нужен перевод.</span><button type="button" class="btn sm" data-act="lonely">${L.icon('sparkles', 15)}Дополнить</button></div>` : ''}
+      <div class="card">
+        <h2>Как это работает</h2>
+        <ul class="clean">
+          <li>Видишь фразу (обычно по-русски) — вспоминаешь её на изучаемом языке. Можно написать ответ — приложение сверит слова.</li>
+          <li><b>Не помню</b> — карточка вернётся через пару карточек. <b>Трудно</b> — повтор пораньше.</li>
+          <li><b>Помню</b> — следующий раз через 1 → 3 → 7 → 21 → 45 → 90 дней. <b>Легко</b> — через ступеньку.</li>
+        </ul>
+        <p class="hint" style="margin:0">Клавиши: <kbd>Enter</kbd> или <kbd>Пробел</kbd> — показать ответ, <kbd>1</kbd>–<kbd>4</kbd> — оценка.</p>
+      </div>`;
+  }
+
+  /* ---------- Сессия ---------- */
+  function start() {
+    queue = L.srs.buildQueue(sessionLangs);
+    pos = 0; done = 0; remembered = 0; requeued = {};
+    if (!queue.length) { renderStart(); return; }
+    mode = 'session';
+    renderCard();
+  }
+
+  function lvlDots(lvl) {
+    let h = '';
+    for (let i = 1; i <= L.srs.MAX; i++) h += `<i class="${i <= lvl ? 'on' : ''}"></i>`;
+    return `<span class="levels" title="Ступень ${lvl} из ${L.srs.MAX}">${h}</span>`;
+  }
+
+  function renderCard() {
+    while (pos < queue.length) {
+      const it = queue[pos];
+      const n = L.noteById(it.id);
+      if (n && n.t[it.l] && L.srs.promptLang(n, it.l)) break;
+      queue.splice(pos, 1);
+    }
+    if (pos >= queue.length) { finish(); return; }
+    const item = queue[pos];
+    const n = L.noteById(item.id);
+    const l = item.l;
+    const pl = L.srs.promptLang(n, l);
+    const c = L.srs.card(n, l);
+    current = { item, n, l, pl };
+    revealed = false;
+    const left = queue.length - pos;
+    el.innerHTML = `
+      <div class="flash">
+        <div class="row fc-top">
+          <button type="button" class="btn sm ghost" data-act="exit">${L.icon('x', 15)}Закончить</button>
+          <span class="grow"></span><span class="hint">Осталось: ${left}</span>
+        </div>
+        <div class="progress"><i style="width:${Math.round((100 * done) / (done + left))}%"></i></div>
+        <div class="card fc">
+          <div class="fc-meta">${c ? lvlDots(c.lvl) : '<span class="new-pill">новая</span>'}<span class="grow"></span>${L.badge(pl)}<span>→</span>${L.badge(l)}</div>
+          <div class="fc-prompt"><span class="grow" lang="${pl}">${L.esc(n.t[pl])}</span><button type="button" class="icon-btn" data-speak-note="${n.id}" data-lang="${pl}" title="Озвучить">${L.icon('speaker')}</button></div>
+          <div class="fc-ask">Как это будет на <b>${L.LANGS[l].prep}</b>?</div>
+          <textarea class="textarea" id="rvAns" rows="2" lang="${l}" spellcheck="false" placeholder="Напиши ответ (по желанию) и нажми Enter"></textarea>
+          <div id="rvReveal" style="margin-top:12px"><button type="button" class="btn primary lg full" data-act="reveal">Показать ответ</button></div>
+        </div>
+      </div>`;
+    const ansEl = L.$('#rvAns', el);
+    if (ansEl && L.finePointer()) ansEl.focus();
+  }
+
+  function reveal() {
+    if (revealed || !current) return;
+    revealed = true;
+    const { n, l } = current;
+    const ansEl = L.$('#rvAns', el);
+    const ans = ansEl.value.trim();
+    ansEl.readOnly = true;
+    ansEl.blur();
+    if (!ans) ansEl.hidden = true;
+    const cmp = ans ? L.compareAnswer(ans, n.t[l]) : null;
+    const box = L.$('#rvReveal', el);
+    box.innerHTML = `
+      <div class="fc-answer">
+        <div class="row">${L.badge(l)}<span class="grow ans-text" lang="${l}">${cmp ? cmp.html : L.esc(n.t[l])}</span>
+          <button type="button" class="icon-btn" data-speak-note="${n.id}" data-lang="${l}" id="rvSay" title="Озвучить">${L.icon('speaker')}</button>
+          <button type="button" class="icon-btn txt" data-act="slow" title="Медленно">0.7×</button>
+        </div>
+        ${cmp ? `<div class="verdict ${cmp.score >= 90 ? 'ok' : cmp.score >= 60 ? 'mid' : 'bad'}">${cmp.perfect ? 'Идеально! ✅' : `Совпадение ${cmp.score}%`}${cmp.near ? ' · проверь буквы: ą ę ł ó ż / ä ö ü ß' : ''}</div>` : ''}
+        ${n.note ? `<div class="note-comment">${L.esc(n.note)}</div>` : ''}
+      </div>
+      <div class="grades">${[0, 1, 2, 3].map((g) => `<button type="button" class="grade g${g}" data-g="${g}"><span>${GRADES[g]}</span><small>${g === 0 ? 'ещё раз' : L.fmtIn(L.srs.preview(n.id, l, g))}</small><kbd>${g + 1}</kbd></button>`).join('')}</div>`;
+    if (L.state.settings.autoSpeak) L.speech.speak(n.t[l], l, { btn: L.$('#rvSay', el) });
+  }
+
+  function grade(g) {
+    if (!revealed || !current) return;
+    const { item } = current;
+    L.srs.grade(item.id, item.l, g);
+    done++;
+    if (g > 0) remembered++;
+    queue.splice(pos, 1);
+    if (g === 0) {
+      const key = item.id + ':' + item.l;
+      requeued[key] = (requeued[key] || 0) + 1;
+      if (requeued[key] <= 3) queue.splice(Math.min(queue.length, pos + 3), 0, item);
+    }
+    L.speech.stop();
+    renderCard();
+  }
+
+  function finish() {
+    mode = 'start';
+    current = null;
+    const st = L.streak();
+    el.innerHTML = `
+      <div class="flash"><div class="card done-card">
+        <div class="big">🎉</div>
+        <h2 style="justify-content:center;font-size:22px">Готово!</h2>
+        <p>Ответов: <b>${done}</b>, из них «помню» и лучше — <b>${remembered}</b>.</p>
+        <p class="hint">🔥 Серия: ${st} ${L.plural(st, ['день', 'дня', 'дней'])} подряд</p>
+        <div class="row"><button type="button" class="btn" data-act="back">К карточкам</button><a class="btn primary" href="#home">На главную</a></div>
+      </div></div>`;
+  }
+
+  /* ---------- Управление ---------- */
+  function onClick(e) {
+    const g = e.target.closest('[data-g]');
+    if (g) { grade(Number(g.dataset.g)); return; }
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'start') start();
+    else if (act === 'reveal') reveal();
+    else if (act === 'slow' && current) L.speech.speak(current.n.t[current.l], current.l, { btn: b, slow: true });
+    else if (act === 'exit' || act === 'back') { mode = 'start'; current = null; L.speech.stop(); renderStart(); }
+    else if (act === 'lonely') {
+      const notes = L.state.notes.filter((x) => L.noteLangs(x).length === 1);
+      location.hash = '#notes';
+      L.notesFilter('missing');
+      if (L.fillMissingDialog) L.fillMissingDialog(notes);
+    }
+  }
+  function onKey(e) {
+    if (el.hidden || mode !== 'session' || !current) return;
+    if (document.querySelector('.modal-backdrop')) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const inAnswer = e.target && e.target.id === 'rvAns' && !e.target.readOnly;
+    if (!revealed) {
+      if ((e.key === 'Enter' && !e.shiftKey && !e.isComposing) || (e.key === ' ' && !inAnswer)) {
+        e.preventDefault();
+        reveal();
+      }
+    } else if (/^[1-4]$/.test(e.key)) {
+      e.preventDefault();
+      grade(Number(e.key) - 1);
+    }
+  }
+
+  L.views.review = { mount, show };
+})();
+
+/* ===== js/view-tutor.js ===== */
+/* Lingua · Репетитор: отдельный чат на каждый язык (как закреплённые чаты в ChatGPT), задания, разбор ошибок */
+(function () {
+  'use strict';
+  const L = window.L;
+  let el, msgsEl, ta, sendBtn, fitTa;
+  let ctrl = null, streaming = false;
+  const lang = () => (L.LEARN.includes(L.state.settings.tutorLang) ? L.state.settings.tutorLang : 'pl');
+  const chat = () => L.state.chats[lang()];
+
+  function mount(root) {
+    el = root;
+    el.innerHTML = `
+      <header class="page-head tutor-head">
+        <div><h1>Репетитор</h1><p class="sub" id="tuSub"></p></div>
+        <span class="grow"></span>
+        <div class="seg" id="tuLang">${L.LEARN.map((l) => `<button type="button" data-l="${l}">${L.badge(l)}<span class="name">${L.LANGS[l].name}</span></button>`).join('')}</div>
+        <select class="select sm" id="tuLevel" aria-label="Уровень">${L.LEVELS.map((v) => `<option value="${v}">${v}</option>`).join('')}</select>
+        <button type="button" class="btn ghost sm" id="tuNew" title="Очистить этот чат">${L.icon('refresh', 16)}Новый чат</button>
+      </header>
+      <div class="card tutor">
+        <div class="msgs" id="tuMsgs" aria-live="polite"></div>
+        <div class="quick" id="tuQuick">
+          <button type="button" class="chip" data-q="task">🎯 Дай задание</button>
+          <button type="button" class="chip" data-q="notes">📒 По моим записям</button>
+          <button type="button" class="chip" data-q="talk">💬 Поговорим</button>
+          <button type="button" class="chip" data-q="check">📝 Проверь мой текст</button>
+          <button type="button" class="chip" data-q="rule">❓ Объясни правило</button>
+        </div>
+        <div class="composer">
+          <textarea class="textarea" id="tuInput" rows="1" placeholder="Напиши ответ или вопрос…  (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+          <button type="button" class="send-btn" id="tuSend" title="Отправить" aria-label="Отправить">${L.icon('send', 20)}</button>
+        </div>
+      </div>`;
+    msgsEl = L.$('#tuMsgs', el);
+    ta = L.$('#tuInput', el);
+    sendBtn = L.$('#tuSend', el);
+    fitTa = L.autosize(ta);
+
+    ta.addEventListener('keydown', (e) => {
+      // на телефоне Enter — новая строка, отправка — кнопкой (как в Телеге)
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && L.finePointer()) { e.preventDefault(); submit(); }
+    });
+    if (!L.finePointer()) ta.placeholder = 'Напиши ответ или вопрос…';
+    sendBtn.addEventListener('click', () => { if (streaming) { if (ctrl) ctrl.abort(); } else submit(); });
+    L.$('#tuLang', el).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-l]');
+      if (!b || streaming) return;
+      L.state.settings.tutorLang = b.dataset.l;
+      L.saveSettings();
+      show();
+    });
+    L.$('#tuLevel', el).addEventListener('change', (e) => {
+      L.state.settings.levels[lang()] = e.target.value;
+      L.touchPrefs();
+      head();
+    });
+    L.$('#tuNew', el).addEventListener('click', async () => {
+      if (streaming || !chat().length) return;
+      if (await L.confirm(`Очистить чат с репетитором (${L.LANGS[lang()].name})? Записи в блокноте останутся.`, { ok: 'Очистить', danger: true })) {
+        L.state.chats[lang()] = [];
+        L.state.chatCleared[lang()] = new Date().toISOString();
+        L.saveChats();
+        renderMsgs();
+      }
+    });
+    L.$('#tuQuick', el).addEventListener('click', (e) => { const b = e.target.closest('[data-q]'); if (b) quick(b.dataset.q); });
+    // не теряем выделение текста при нажатии на кнопки сообщения
+    msgsEl.addEventListener('mousedown', (e) => { if (e.target.closest('.msg-actions button')) e.preventDefault(); });
+    msgsEl.addEventListener('click', onMsgClick);
+  }
+
+  function head() {
+    const l = lang();
+    L.$$('#tuLang button', el).forEach((b) => b.classList.toggle('on', b.dataset.l === l));
+    L.$('#tuLevel', el).value = L.state.settings.levels[l] || 'A2';
+    L.$('#tuSub', el).textContent = `${L.LANGS[l].name} · уровень ${L.state.settings.levels[l] || 'A2'} · ${L.ai.ready() ? 'ИИ: ' + L.ai.name() : 'ИИ не подключён'}`;
+  }
+
+  function show() {
+    head();
+    renderMsgs();
+    if (L.finePointer()) setTimeout(() => ta.focus(), 60);
+  }
+
+  /* ---------- Сообщения ---------- */
+  function intro() {
+    const l = lang();
+    return `<div class="tutor-intro">
+      <div class="big">👋</div>
+      <h2>Репетитор ${L.LANGS[l].gen} языка</h2>
+      <p>Объясняет по-русски, исправляет ошибки, даёт задания по одному — как твой чат в ChatGPT, только рядом с блокнотом и карточками.</p>
+      ${L.ai.ready()
+        ? '<p class="hint">Нажми кнопку ниже или просто напиши вопрос.<br>Чтобы сохранить фразу из ответа — выдели её и нажми ⭐.</p>'
+        : '<p><a class="btn primary" href="#settings">Подключить ИИ (Gemini — бесплатно)</a></p>'}
+    </div>`;
+  }
+  function msgHTML(m, i) {
+    if (m.role === 'user') return `<div class="msg user" data-i="${i}">${L.esc(m.content)}</div>`;
+    return `<div class="msg assistant" data-i="${i}"><div class="md">${L.md(m.content)}</div>
+      <div class="msg-actions">
+        <button type="button" class="icon-btn" data-act="save" title="В блокнот (выдели часть — сохранится только она)">${L.icon('star', 16)}</button>
+        <button type="button" class="icon-btn" data-act="say" title="Озвучить выделенное">${L.icon('speaker', 16)}</button>
+        <button type="button" class="icon-btn" data-act="copy" title="Копировать">${L.icon('copy', 16)}</button>
+      </div></div>`;
+  }
+  function renderMsgs() {
+    const list = chat();
+    msgsEl.innerHTML = list.length ? list.map(msgHTML).join('') : intro();
+    scrollDown(true);
+  }
+  function scrollDown(force) {
+    const near = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 140;
+    if (force || near) msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+  function setStreaming(on) {
+    streaming = on;
+    sendBtn.classList.toggle('stop', on);
+    sendBtn.innerHTML = L.icon(on ? 'stop' : 'send', 20);
+    sendBtn.title = on ? 'Остановить' : 'Отправить';
+    sendBtn.setAttribute('aria-label', sendBtn.title);
+  }
+
+  /* ---------- Отправка ---------- */
+  function submit() {
+    const text = ta.value.trim();
+    if (!text || streaming) return;
+    if (!send(text)) return;
+    ta.value = '';
+    fitTa();
+  }
+  function send(text) {
+    if (!L.ai.ready()) {
+      L.toast('Сначала подключи ИИ в Настройках (Gemini — бесплатно).', 'error', 6000, { label: 'Открыть', onClick: () => { location.hash = '#settings'; } });
+      return false;
+    }
+    chat().push({ role: 'user', content: text, at: new Date().toISOString() });
+    L.saveChats();
+    L.bump('tutor');
+    renderMsgs();
+    generate();
+    return true;
+  }
+
+  async function generate() {
+    const lg = lang();
+    const list = L.state.chats[lg];
+    const holder = document.createElement('div');
+    holder.className = 'msg assistant';
+    holder.innerHTML = '<div class="md"><span class="typing"><i></i><i></i><i></i></span></div>';
+    msgsEl.appendChild(holder);
+    scrollDown(true);
+    setStreaming(true);
+    ctrl = new AbortController();
+    let full = '', raf = 0;
+    const mdEl = holder.querySelector('.md');
+    try {
+      full = await L.ai.chat({
+        system: L.ai.tutorSystem(lg),
+        messages: list.slice(-24).map((m) => ({ role: m.role, content: m.content })),
+        stream: true,
+        temperature: 0.7,
+        signal: ctrl.signal,
+        onDelta: (_, all) => {
+          full = all;
+          if (!raf) raf = requestAnimationFrame(() => { raf = 0; mdEl.innerHTML = L.md(full); scrollDown(); });
+        },
+      });
+      if (!full.trim()) throw new Error('ИИ прислал пустой ответ. Попробуй ещё раз.');
+      list.push({ role: 'assistant', content: full, at: new Date().toISOString() });
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        if (full.trim()) list.push({ role: 'assistant', content: full + '\n\n_(остановлено)_', at: new Date().toISOString() });
+      } else {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        holder.className = 'msg error';
+        holder.innerHTML = `<div>${L.esc(e.message || String(e))}</div>
+          <div class="row" style="margin-top:8px">
+            ${e.needSetup ? '<a class="btn sm primary" href="#settings">Настройки</a>' : '<button type="button" class="btn sm" data-act="retry">Повторить</button>'}
+          </div>`;
+        setStreaming(false);
+        ctrl = null;
+        return;
+      }
+    } finally {
+      if (raf) cancelAnimationFrame(raf);
+      if (list.length > 200) list.splice(0, list.length - 200);
+      L.saveChats();
+    }
+    setStreaming(false);
+    ctrl = null;
+    if (lang() === lg && !el.hidden) renderMsgs();
+  }
+
+  /* ---------- Быстрые кнопки ---------- */
+  function pickNotes(lg, k) {
+    const today = L.today();
+    const pool = L.state.notes.filter((n) => n.t[lg]);
+    const score = (n) => {
+      const c = n.srs && n.srs[lg];
+      return (c && c.lapses ? 3 : 0) + (c && c.due <= today ? 2 : 0) + Math.random() * 2;
+    };
+    return pool.map((n) => ({ n, s: score(n) })).sort((a, b) => b.s - a.s).slice(0, k).map((x) => x.n);
+  }
+  function prefill(text) {
+    ta.value = text;
+    fitTa();
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+  function quick(kind) {
+    if (streaming) return;
+    const lg = lang();
+    const Lg = L.LANGS[lg];
+    const level = L.state.settings.levels[lg] || 'A2';
+    if (kind === 'task') {
+      send(`Дай мне одно задание на перевод с русского на ${Lg.prep} для уровня ${level}: одно предложение и подсказки к трудным словам. Ответ не показывай — жди мой перевод, потом проверь и объясни ошибки. Потом дай следующее задание.`);
+    } else if (kind === 'talk') {
+      send(`Давай поговорим на ${Lg.prep} на бытовую тему (уровень ${level}). Задавай мне вопросы по одному, а после каждого моего ответа коротко исправляй ошибки (объяснения — по-русски).`);
+    } else if (kind === 'notes') {
+      const sample = pickNotes(lg, 8);
+      if (!sample.length) { L.toast(`В блокноте пока нет фраз на ${Lg.prep}.`, 'info', 4000); return; }
+      send(`Вот фразы из моего блокнота:\n${sample.map((n, i) => `${i + 1}. ${n.t[lg]}${n.t.ru ? ' — ' + n.t.ru : ''}`).join('\n')}\n\nСделай по ним упражнения: по одному заданию за раз (перевод с русского, вставь пропущенное слово, составь своё предложение с этим словом). Жди мой ответ и исправляй ошибки.`);
+    } else if (kind === 'check') {
+      prefill('Проверь мой текст и объясни ошибки:\n');
+    } else if (kind === 'rule') {
+      prefill('Объясни простыми словами: ');
+    }
+  }
+
+  /* ---------- Действия с ответами ---------- */
+  function selectionIn(node) {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+    const r = sel.getRangeAt(0);
+    return node.contains(r.commonAncestorContainer) ? sel.toString().trim() : '';
+  }
+  function onMsgClick(e) {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'retry') {
+      b.closest('.msg').remove();
+      const list = chat();
+      if (list.length && list[list.length - 1].role === 'user') generate();
+      return;
+    }
+    const msg = b.closest('.msg');
+    const m = msg && chat()[Number(msg.dataset.i)];
+    if (!m) return;
+    const sel = selectionIn(msg);
+    if (b.dataset.act === 'copy') L.copy(sel || L.stripMd(m.content));
+    else if (b.dataset.act === 'say') {
+      if (!sel) { L.toast('Выдели фразу в ответе, и я её озвучу.', 'info', 3000); return; }
+      L.speech.speak(sel, L.detectLang(sel), { btn: b });
+    } else if (b.dataset.act === 'save') {
+      if (sel) {
+        const p = L.parseCapture(L.stripMd(sel));
+        L.editNote(null, { title: 'Сохранить в блокнот', src: 'tutor', draft: { t: p.t, note: '', tags: ['репетитор'] } });
+      } else {
+        L.editNote(null, { title: 'Сохранить разбор в блокнот', src: 'tutor', draft: { t: {}, note: L.stripMd(m.content), tags: ['репетитор', 'грамматика'] } });
+      }
+    }
+  }
+
+  L.views.tutor = { mount, show };
+})();
+
+/* ===== js/view-settings.js ===== */
+/* Lingua · Настройки: ИИ (Gemini / OpenAI), переводчик, языки, озвучка, карточки, тема, данные */
+(function () {
+  'use strict';
+  const L = window.L;
+  const SAMPLE = { ru: 'Доброе утро! Как дела?', de: 'Guten Morgen! Wie geht es dir?', en: 'Good morning! How are you?', pl: 'Dzień dobry! Jak się masz?' };
+  let el;
+
+  function mount(root) {
+    el = root;
+    el.addEventListener('click', onClick);
+    el.addEventListener('change', onChange);
+    el.addEventListener('input', (e) => {
+      if (e.target.id === 'sRate') {
+        L.state.settings.rate = Number(e.target.value);
+        L.$('#sRateVal', el).textContent = Number(e.target.value).toFixed(2) + '×';
+        L.saveSettings();
+      }
+    });
+    L.on('voices', () => { if (!el.hidden) renderVoices(); });
+    L.on('sync', () => { if (!el.hidden) renderSync(); });
+  }
+  function show() { render(); }
+
+  /* ---------- Синхронизация ---------- */
+  function deviceName() {
+    const ua = navigator.userAgent;
+    if (/iPhone|iPad/i.test(ua)) return 'iPhone';
+    if (/Android/i.test(ua)) return 'Android';
+    if (/Mac/i.test(ua)) return 'Mac';
+    return 'PC';
+  }
+  function syncBlock() {
+    const info = L.sync.info();
+    const tokenUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=' + encodeURIComponent('Lingua ' + deviceName());
+    if (!L.sync.enabled()) {
+      return `
+        <p class="hint" style="margin-top:0">Записи, карточки, чаты и уровни будут одинаковыми на компьютере и телефоне. Хранятся в скрытом Gist в твоём GitHub — бесплатно.</p>
+        <ol class="steps">
+          <li>Войди в <a href="https://github.com/login" target="_blank" rel="noopener">GitHub</a> на этом устройстве.</li>
+          <li>Открой <a href="${L.esc(tokenUrl)}" target="_blank" rel="noopener">создание токена</a> — галочка <b>gist</b> там уже стоит. В «Expiration» выбери <b>No expiration</b>, внизу нажми <b>Generate token</b>.</li>
+          <li>Скопируй токен (начинается на <code>ghp_</code>) и вставь сюда:</li>
+        </ol>
+        <div class="key-row">
+          <input class="input" type="password" id="syncToken" placeholder="Вставь токен GitHub" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn primary" data-act="syncconnect">Подключить</button>
+        </div>
+        <div class="key-status" id="st-sync"></div>
+        <p class="hint">🔒 Токен умеет работать только с твоими Gist и хранится только в этом браузере. На каждом устройстве создай свой токен — удалить его можно в любой момент на GitHub.</p>`;
+    }
+    return `
+      <div class="row">
+        <span class="key-status ok" style="margin:0">${L.icon('check', 16)} Подключено: GitHub @${L.esc(info.login)}</span>
+        <span class="hint">· ${L.esc(L.sync.label())}</span>
+        <span class="grow"></span>
+        <button type="button" class="btn sm" data-act="syncnow">${L.icon('refresh', 15)}Синхронизировать</button>
+        <button type="button" class="btn sm danger" data-act="syncoff">Отключить</button>
+      </div>
+      ${info.status === 'error' ? `<p class="key-status bad">${L.esc(info.error)}</p>` : ''}
+      <p class="hint" style="margin-bottom:0">Синхронизация идёт сама: при открытии приложения и через несколько секунд после изменений. Gist скрытый — его не видно в профиле и поиске, но по прямой ссылке открыть технически можно, поэтому не храни в блокноте пароли и личное.</p>`;
+  }
+  function renderSync() {
+    const box = L.$('#syncBody', el);
+    if (!box || (document.activeElement && document.activeElement.id === 'syncToken')) return;
+    box.innerHTML = syncBlock();
+  }
+  async function connectSync(btn) {
+    const input = L.$('#syncToken', el);
+    const stEl = L.$('#st-sync', el);
+    const token = input.value.trim().replace(/\s+/g, '');
+    if (!token) { L.toast('Вставь токен в поле', 'error'); input.focus(); return; }
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spin"></span>Подключаю…';
+    stEl.className = 'key-status';
+    stEl.textContent = '';
+    try {
+      const r = await L.sync.connect(token);
+      input.value = '';
+      if (r.ok) L.toast(r.found ? `Синхронизация подключена ✅ Записи с других устройств загружены.` : 'Синхронизация подключена ✅ Облачная копия создана.', 'ok', 6000);
+      if (r.extra && r.extra.length) L.toast(`У токена есть лишние права (${r.extra.join(', ')}). Безопаснее создать новый — только с «gist».`, 'info', 9000);
+      render();
+      L.updateNav();
+    } catch (e) {
+      stEl.className = 'key-status bad';
+      stEl.textContent = e.message;
+      btn.disabled = false;
+      btn.textContent = 'Подключить';
+    }
+  }
+
+  /* ---------- Блоки ИИ ---------- */
+  function modelSelect(p, s) {
+    const list = s[p + 'Models'] || [];
+    const cur = s[p + 'Model'];
+    const opts = list.includes(cur) || !cur ? list : [cur].concat(list);
+    if (!opts.length) return '';
+    const label = (id) => {
+      if (p === 'gemini' && /lite/i.test(id)) return `${id} — больше бесплатных запросов`;
+      if (p === 'gemini' && /flash/i.test(id)) return `${id} — умнее, запросов меньше`;
+      if (p === 'openai' && /mini|nano/i.test(id)) return `${id} — дёшево`;
+      return id;
+    };
+    return `<label class="field" style="margin-top:14px"><span>Модель</span>
+      <select class="select" data-model="${p}">${opts.map((id) => `<option value="${L.esc(id)}" ${id === cur ? 'selected' : ''}>${L.esc(label(id))}</option>`).join('')}</select></label>`;
+  }
+  function keyStatus(p, s) {
+    const k = s[p + 'Key'];
+    return k
+      ? `<div class="row" style="margin-top:10px"><span class="key-status ok">${L.icon('check', 16)} Ключ сохранён (…${L.esc(k.slice(-4))})</span><span class="grow"></span>
+          <button type="button" class="btn sm" data-act="test" data-p="${p}">${L.icon('bolt', 15)}Проверить (1 запрос)</button>
+          <button type="button" class="btn sm danger" data-act="delkey" data-p="${p}">Удалить ключ</button></div>`
+      : '';
+  }
+  function geminiBlock(s) {
+    return `
+      <ol class="steps">
+        <li>Открой <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> и войди своим Google-аккаунтом.</li>
+        <li>Нажми <b>«Create API key»</b> (создать ключ). Карта не нужна.</li>
+        <li>Скопируй ключ и вставь сюда:</li>
+      </ol>
+      <div class="key-row">
+        <input class="input" type="password" id="key-gemini" placeholder="${s.geminiKey ? 'Вставь новый ключ, чтобы заменить' : 'Вставь ключ Gemini'}" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn primary" data-act="savekey" data-p="gemini">Проверить и сохранить</button>
+      </div>
+      <div class="key-status" id="st-gemini"></div>
+      ${keyStatus('gemini', s)}
+      ${modelSelect('gemini', s)}
+      <p class="hint">Бесплатный лимит — от нескольких десятков запросов в день (зависит от модели). Свой точный лимит видно в AI Studio. Модель «Flash-Lite» даёт больше запросов, «Flash» — умнее.</p>
+      <p class="hint">🔒 Ключ хранится только в этом браузере и отправляется только в Google. Никому его не показывай. По условиям Google для жителей ЕС запросы не используются для обучения моделей — но всё равно не пиши в чат пароли и личные данные.</p>`;
+  }
+  function openaiBlock(s) {
+    return `
+      <div class="notice warn"><b>Подписка ChatGPT Plus сюда не подключается.</b> У API отдельный счёт: пополнение от $5 (может добавиться НДС), списывается только за запросы. Для этого приложения $5, по моей оценке, хватит на 2–4 месяца.</div>
+      <ol class="steps">
+        <li>Открой <a href="https://platform.openai.com/settings/organization/billing/overview" target="_blank" rel="noopener">platform.openai.com → Billing</a> и пополни баланс (это делаешь ты сам).</li>
+        <li><b>Не включай автопополнение (Auto recharge)</b> — тогда больше внесённой суммы не спишут.</li>
+        <li>Открой <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">API keys</a> → «Create new secret key» → скопируй и вставь сюда:</li>
+      </ol>
+      <div class="key-row">
+        <input class="input" type="password" id="key-openai" placeholder="${s.openaiKey ? 'Вставь новый ключ, чтобы заменить' : 'Вставь ключ OpenAI'}" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn primary" data-act="savekey" data-p="openai">Проверить и сохранить</button>
+      </div>
+      <div class="key-status" id="st-openai"></div>
+      ${keyStatus('openai', s)}
+      ${modelSelect('openai', s)}
+      <p class="hint">🔒 Ключ хранится только в этом браузере и отправляется только в OpenAI. Никому его не показывай.</p>`;
+  }
+
+  /* ---------- Вся страница ---------- */
+  function render() {
+    const s = L.state.settings;
+    const day = L.state.stats.days[L.today()] || {};
+    const bytes = Object.keys(localStorage).filter((k) => k.startsWith(L.PREFIX)).reduce((a, k) => a + (localStorage.getItem(k) || '').length * 2, 0);
+    const msgs = L.LEARN.reduce((a, l) => a + L.state.chats[l].length, 0);
+    el.innerHTML = `
+      <header class="page-head"><div><h1>Настройки</h1><p class="sub">Данные хранятся в этом браузере${L.sync.enabled() ? ' и в облачной копии в твоём GitHub' : ''}.</p></div></header>
+
+      <section class="card">
+        <h2>${L.icon('sparkles')} ИИ-помощник</h2>
+        <div class="seg" id="sProv">
+          <button type="button" data-prov="gemini" class="${s.provider === 'gemini' ? 'on' : ''}">Gemini · бесплатно</button>
+          <button type="button" data-prov="openai" class="${s.provider === 'openai' ? 'on' : ''}">OpenAI · платно</button>
+        </div>
+        <div class="prov-body">${s.provider === 'openai' ? openaiBlock(s) : geminiBlock(s)}</div>
+        <p class="hint" style="margin-bottom:0">Запросов к ИИ сегодня: <b>${day.ai || 0}</b> · сейчас работает: <b>${L.ai.ready() ? L.esc(L.ai.name() + ' · ' + L.ai.model()) : 'не подключён'}</b></p>
+      </section>
+
+      <section class="card">
+        <h2>${L.icon('refresh')} Синхронизация ПК ↔ телефон</h2>
+        <div id="syncBody">${syncBlock()}</div>
+      </section>
+
+      <section class="card">
+        <h2>${L.icon('translate')} Переводчик</h2>
+        <label class="field"><span>Чем переводить</span>
+          <select class="select" id="sEngine">
+            <option value="auto" ${s.translateEngine === 'auto' ? 'selected' : ''}>Авто: переводчик браузера (бесплатно, без лимитов), если его нет — ИИ</option>
+            <option value="ai" ${s.translateEngine === 'ai' ? 'selected' : ''}>Всегда ИИ — с разбором грамматики и родом слов (тратит запросы)</option>
+            <option value="browser" ${s.translateEngine === 'browser' ? 'selected' : ''}>Только переводчик браузера</option>
+          </select></label>
+        <p class="hint" style="margin:0">Встроенный переводчик в этом браузере: <b>${L.bt.broken() ? 'есть, но не отвечает' : L.bt.present() ? 'есть ✅' : 'нет'}</b>${L.bt.supported() ? '' : ' — он работает в Google Chrome для компьютера (версия 138+). Без него переводит ИИ.'}</p>
+      </section>
+
+      <section class="card">
+        <h2>${L.icon('cards')} Мои языки</h2>
+        ${L.LEARN.map((l) => `<div class="set-row">${L.badge(l)}<span class="grow">${L.LANGS[l].name}</span>
+          <label class="check">уровень <select class="select sm" data-level="${l}">${L.LEVELS.map((v) => `<option ${s.levels[l] === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label class="check"><input type="checkbox" class="switch" data-learn="${l}" ${s.learn[l] ? 'checked' : ''}> в карточках</label></div>`).join('')}
+        <div class="set-row"><span class="grow">Новых карточек в день</span><input class="input sm" type="number" id="sNew" min="0" max="200" value="${Number(s.newPerDay) || 0}" style="width:90px"></div>
+        <p class="hint" style="margin:8px 0 0">Уровень подсказывает репетитору и переводчику, насколько сложно объяснять.</p>
+      </section>
+
+      <section class="card">
+        <h2>${L.icon('speaker')} Озвучка</h2>
+        <div id="sVoices"></div>
+        <div class="set-row"><span class="grow">Английский акцент</span>
+          <select class="select sm" id="sEnVar"><option value="en-US" ${s.enVariant === 'en-US' ? 'selected' : ''}>американский</option><option value="en-GB" ${s.enVariant === 'en-GB' ? 'selected' : ''}>британский</option></select></div>
+        <div class="set-row"><span class="grow">Скорость речи <b id="sRateVal">${Number(s.rate).toFixed(2)}×</b></span><input type="range" id="sRate" min="0.6" max="1.3" step="0.05" value="${s.rate}" style="max-width:240px"></div>
+        <div class="set-row"><span class="grow">Озвучивать ответ в карточках автоматически</span><input type="checkbox" class="switch" id="sAuto" ${s.autoSpeak ? 'checked' : ''}></div>
+      </section>
+
+      <section class="card">
+        <h2>${L.icon('settings')} Оформление</h2>
+        <div class="seg" id="sTheme">
+          <button type="button" data-th="dark" class="${s.theme === 'dark' ? 'on' : ''}">Тёмная</button>
+          <button type="button" data-th="light" class="${s.theme === 'light' ? 'on' : ''}">Светлая</button>
+          <button type="button" data-th="auto" class="${s.theme === 'auto' ? 'on' : ''}">Как в системе</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>${L.icon('download')} Данные</h2>
+        <p class="hint">Записей: <b>${L.state.notes.length}</b> · сообщений в чатах: <b>${msgs}</b> · занято ≈ <b>${Math.ceil(bytes / 1024)} КБ</b> из ~5 000 КБ.<br>
+          Данные живут в этом браузере. Если очистить «данные сайтов» в браузере — записи пропадут, поэтому раз в неделю скачивай копию.</p>
+        <div class="row">
+          <button type="button" class="btn" data-act="export">${L.icon('download')}Скачать резервную копию</button>
+          <label class="btn file-btn">${L.icon('upload')}Восстановить из копии<input type="file" id="sImport" accept=".json,application/json" hidden></label>
+          <button type="button" class="btn" data-act="telegram">${L.icon('upload')}Импорт из Telegram</button>
+        </div>
+        <div class="danger-zone row between">
+          <span class="hint">Удалить всё: записи, карточки, чаты, ключи и настройки.</span>
+          <button type="button" class="btn danger" data-act="wipe">${L.icon('trash')}Удалить все данные</button>
+        </div>
+      </section>`;
+    renderVoices();
+  }
+
+  function renderVoices() {
+    const box = L.$('#sVoices', el);
+    if (!box) return;
+    if (!L.speech.available()) { box.innerHTML = '<p class="hint">Этот браузер не умеет озвучивать текст.</p>'; return; }
+    box.innerHTML = L.ALL.map((l) => {
+      const list = L.speech.list(l);
+      const auto = L.speech.pick(l);
+      const cur = L.state.settings.voices[l];
+      return `<div class="set-row">${L.badge(l)}
+        ${list.length
+          ? `<select class="select" data-voice="${l}"><option value="">Авто${auto ? ' — ' + L.esc(auto.name) : ''}</option>${list.map((v) => `<option value="${L.esc(v.voiceURI)}" ${v.voiceURI === cur ? 'selected' : ''}>${L.esc(v.name)}</option>`).join('')}</select>`
+          : `<span class="hint grow">Голосов для этого языка нет${L.speech.voices.length ? ' — попробуй браузер Microsoft Edge' : ' (загружаются…)'}.</span>`}
+        <button type="button" class="icon-btn" data-act="voicetest" data-l="${l}" title="Послушать">${L.icon('speaker')}</button></div>`;
+    }).join('');
+  }
+
+  /* ---------- Ключи ---------- */
+  async function saveKey(p, btn) {
+    const s = L.state.settings;
+    const input = L.$('#key-' + p, el);
+    const st = L.$('#st-' + p, el);
+    const key = input.value.trim().replace(/\s+/g, '');
+    if (!key) { L.toast('Вставь ключ в поле', 'error'); input.focus(); return; }
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spin"></span>Проверяю…';
+    st.className = 'key-status';
+    st.textContent = '';
+    try {
+      const models = await L.ai.listModels(p, key);
+      if (!models.length) throw new Error('Ключ принят, но подходящих моделей не нашлось. Попробуй позже.');
+      s[p + 'Key'] = key;
+      s[p + 'Models'] = models;
+      if (!s[p + 'Model'] || !models.includes(s[p + 'Model'])) s[p + 'Model'] = L.ai.pickDefault(p, models);
+      s.provider = p;
+      L.saveSettings();
+      L.toast(`Ключ работает ✅ ИИ подключён: ${L.ai.name(p)}`, 'ok', 4000);
+      render();
+      L.updateNav();
+    } catch (e) {
+      st.className = 'key-status bad';
+      st.textContent = e.message;
+      btn.disabled = false;
+      btn.textContent = 'Проверить и сохранить';
+    }
+  }
+  async function testAI(btn) {
+    btn.disabled = true;
+    const old = btn.innerHTML;
+    btn.innerHTML = '<span class="spin"></span>Жду ответ…';
+    try {
+      const t = await L.ai.chat({ messages: [{ role: 'user', content: 'Ответь одной короткой фразой по-польски с переводом на русский: «Привет, я готов учиться!»' }], temperature: 0.5 });
+      L.toast(`ИИ ответил: ${L.stripMd(t).slice(0, 160)}`, 'ok', 8000);
+    } catch (e) {
+      L.toast(e.message, 'error', 9000);
+    }
+    btn.disabled = false;
+    btn.innerHTML = old;
+  }
+
+  /* ---------- Резервная копия ---------- */
+  function exportData() {
+    const settings = Object.assign({}, L.state.settings, { geminiKey: '', openaiKey: '' });
+    const data = { app: 'lingua', version: 1, exported: new Date().toISOString(), notes: L.state.notes, chats: L.state.chats, stats: L.state.stats, history: L.state.history, settings };
+    L.download(`lingua-backup-${L.today()}.json`, JSON.stringify(data, null, 1));
+    L.toast('Копия скачана (ключи в неё не попадают)', 'ok', 4000);
+  }
+  async function importData(file) {
+    let data;
+    try { data = JSON.parse(await file.text()); } catch (e) { L.toast('Не получилось прочитать файл копии.', 'error'); return; }
+    if (!data || data.app !== 'lingua' || !Array.isArray(data.notes)) { L.toast('Это не резервная копия Lingua.', 'error', 5000); return; }
+    const byId = new Map(L.state.notes.map((n) => [n.id, n]));
+    let added = 0, updated = 0;
+    for (const raw of data.notes) {
+      if (!raw || !raw.id) continue;
+      const n = Object.assign({ note: '', tags: [], src: 'manual', srs: {}, created: new Date().toISOString() }, raw, { t: L.cleanT(raw.t) });
+      const ex = byId.get(n.id);
+      if (!ex) { byId.set(n.id, n); added++; }
+      else if (String(n.updated || '') > String(ex.updated || '')) { byId.set(n.id, n); updated++; }
+    }
+    if (!(await L.confirm(`В копии ${data.notes.length} записей. Будет добавлено новых: ${added}, обновлено: ${updated}. Текущие записи останутся.`, { ok: 'Восстановить' }))) return;
+    L.state.notes = Array.from(byId.values());
+    const days = (data.stats && data.stats.days) || {};
+    Object.keys(days).forEach((k) => {
+      const cur = L.state.stats.days[k] || (L.state.stats.days[k] = {});
+      Object.keys(days[k] || {}).forEach((f) => { cur[f] = Math.max(cur[f] || 0, Number(days[k][f]) || 0); });
+    });
+    if (data.chats) L.LEARN.forEach((l) => { if (!L.state.chats[l].length && Array.isArray(data.chats[l])) L.state.chats[l] = data.chats[l]; });
+    L.saveNotes();
+    L.saveStats();
+    L.saveChats();
+    L.toast(`Восстановлено ✅ Новых записей: ${added}`, 'ok', 5000);
+    render();
+  }
+  async function wipe() {
+    const cloud = L.sync.enabled() ? ' Копия в GitHub останется: если снова подключишь синхронизацию, записи вернутся.' : '';
+    if (!(await L.confirm(`Удалить все данные Lingua в этом браузере? Пропадут ${L.state.notes.length} записей, карточки, чаты и ключи.${cloud}`, { ok: 'Удалить', danger: true }))) return;
+    if (!(await L.confirm('Точно? Отменить будет нельзя. Если есть сомнения — сначала скачай резервную копию.', { ok: 'Да, удалить всё', danger: true, title: 'Последнее предупреждение' }))) return;
+    Object.keys(localStorage).filter((k) => k.startsWith(L.PREFIX)).forEach((k) => localStorage.removeItem(k));
+    location.hash = '#home';
+    location.reload();
+  }
+
+  /* ---------- События ---------- */
+  function onClick(e) {
+    const prov = e.target.closest('[data-prov]');
+    if (prov) { L.state.settings.provider = prov.dataset.prov; L.saveSettings(); render(); L.updateNav(); return; }
+    const th = e.target.closest('[data-th]');
+    if (th) {
+      L.state.settings.theme = th.dataset.th;
+      L.saveSettings();
+      L.applyTheme();
+      L.$$('#sTheme button', el).forEach((b) => b.classList.toggle('on', b === th));
+      return;
+    }
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    const s = L.state.settings;
+    if (act === 'savekey') saveKey(b.dataset.p, b);
+    else if (act === 'syncconnect') connectSync(b);
+    else if (act === 'syncnow') {
+      b.disabled = true;
+      L.sync.now('manual').then((ok) => { if (ok) L.toast('Синхронизировано ✅', 'ok', 2500); renderSync(); });
+    } else if (act === 'syncoff') {
+      L.confirm('Отключить синхронизацию на этом устройстве? Записи останутся и здесь, и в облаке GitHub.', { ok: 'Отключить', danger: true }).then((ok) => {
+        if (!ok) return;
+        L.sync.disconnect();
+        render();
+        L.updateNav();
+      });
+    } else if (act === 'test') testAI(b);
+    else if (act === 'delkey') {
+      L.confirm(`Удалить ключ ${L.ai.name(b.dataset.p)} из этого браузера?`, { ok: 'Удалить', danger: true }).then((ok) => {
+        if (!ok) return;
+        s[b.dataset.p + 'Key'] = '';
+        L.saveSettings();
+        render();
+        L.updateNav();
+      });
+    } else if (act === 'voicetest') L.speech.speak(SAMPLE[b.dataset.l], b.dataset.l, { btn: b });
+    else if (act === 'export') exportData();
+    else if (act === 'telegram') L.importTelegram();
+    else if (act === 'wipe') wipe();
+  }
+  function onChange(e) {
+    const x = e.target;
+    const s = L.state.settings;
+    if (x.dataset.model) { s[x.dataset.model + 'Model'] = x.value; L.saveSettings(); L.toast('Модель выбрана: ' + x.value, 'ok', 2000); return; }
+    if (x.dataset.level) { s.levels[x.dataset.level] = x.value; L.touchPrefs(); return; }
+    if (x.dataset.learn) { s.learn[x.dataset.learn] = x.checked; L.touchPrefs(); L.updateNav(); return; }
+    if (x.dataset.voice) { s.voices[x.dataset.voice] = x.value; L.saveSettings(); return; }
+    if (x.id === 'sEngine') { s.translateEngine = x.value; L.saveSettings(); return; }
+    if (x.id === 'sNew') { s.newPerDay = Math.max(0, Math.min(200, Math.round(Number(x.value) || 0))); x.value = s.newPerDay; L.touchPrefs(); L.updateNav(); return; }
+    if (x.id === 'sEnVar') { s.enVariant = x.value; L.saveSettings(); renderVoices(); return; }
+    if (x.id === 'sAuto') { s.autoSpeak = x.checked; L.saveSettings(); return; }
+    if (x.id === 'sImport' && x.files && x.files[0]) { importData(x.files[0]); x.value = ''; }
+  }
+
+  L.views.settings = { mount, show };
+})();
+
+/* ===== js/main.js ===== */
+/* Lingua · запуск: навигация по разделам, тема, значки в меню */
+(function () {
+  'use strict';
+  const L = window.L;
+  const NAMES = ['home', 'translate', 'notes', 'review', 'tutor', 'settings'];
+  const mounted = {};
+
+  L.applyTheme = function () {
+    let t = L.state.settings.theme || 'dark';
+    if (t === 'auto') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', t);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = t === 'light' ? '#f4f5f9' : '#0e1016';
+  };
+
+  L.updateNav = function () {
+    const t = L.srs.dueTotal();
+    const n = t.due + t.newToday;
+    const b = document.getElementById('navDue');
+    b.hidden = !n;
+    b.textContent = n > 99 ? '99+' : String(n);
+    const st = L.streak();
+    document.getElementById('navFoot').innerHTML =
+      `<div class="row">${L.icon('flame', 18)}<b>${st}</b> ${L.plural(st, ['день', 'дня', 'дней'])} подряд</div>` +
+      `<div class="hint">${L.ai.ready() ? 'ИИ: ' + L.esc(L.ai.name()) : 'ИИ не подключён'}</div>` +
+      (L.sync.enabled() ? `<div class="hint">☁ ${L.esc(L.sync.label())}</div>` : '');
+  };
+
+  function route() {
+    const name = location.hash.replace(/^#/, '').split('?')[0] || 'home';
+    const v = NAMES.includes(name) ? name : 'home';
+    NAMES.forEach((n) => { const sec = document.getElementById('view-' + n); if (sec) sec.hidden = n !== v; });
+    L.$$('.nav-link').forEach((a) => {
+      const on = a.dataset.view === v;
+      a.classList.toggle('active', on);
+      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+    const view = L.views[v];
+    const sec = document.getElementById('view-' + v);
+    L.speech.stop();
+    if (view) {
+      if (!mounted[v]) { if (view.mount) view.mount(sec); mounted[v] = true; }
+      if (view.show) view.show();
+    }
+    window.scrollTo(0, 0);
+    L.updateNav();
+  }
+
+  function init() {
+    L.$$('[data-icon]').forEach((s) => { s.innerHTML = L.icon(s.dataset.icon, 20); });
+    L.applyTheme();
+    matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (L.state.settings.theme === 'auto') L.applyTheme(); });
+    L.speech.init();
+    L.on('notes', L.updateNav);
+    L.on('stats', L.updateNav);
+    L.on('sync', L.updateNav);
+    L.sync.init();
+
+    // Кнопки «озвучить» у записей в любом разделе
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-speak-note]');
+      if (!b) return;
+      const n = L.noteById(b.dataset.speakNote);
+      const l = b.dataset.lang;
+      if (n && n.t[l]) L.speech.speak(n.t[l], l, { btn: b });
+    });
+
+    // Когда приложение открыто как сайт (не из файла) — можно установить его как программу и работать без интернета
+    if (/^https?:$/.test(location.protocol)) {
+      const link = document.createElement('link');
+      link.rel = 'manifest';
+      link.href = 'manifest.webmanifest';
+      document.head.appendChild(link);
+      if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    }
+
+    window.addEventListener('hashchange', route);
+    route();
+  }
+
+  init();
+})();
