@@ -1,4 +1,4 @@
-/* Lingua 20261130-121931 — собранный файл. Не редактируй: исходники лежат в папке js/ */
+/* Lingua 20261201-105517 — собранный файл. Не редактируй: исходники лежат в папке js/ */
 
 /* ===== js/core.js ===== */
 /* Lingua · core — состояние, хранилище, утилиты и общие элементы интерфейса */
@@ -17,6 +17,8 @@
   L.ALL = ['ru', 'de', 'en', 'pl'];
   L.LEARN = ['de', 'en', 'pl'];
   L.LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1'];
+  L.SITE_URL = 'https://sytnikilya222-pixel.github.io/lingua/';
+  L.isFileCopy = () => location.protocol === 'file:';
 
   /* ---------- Мелочи ---------- */
   L.uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -110,6 +112,7 @@
     newPerDay: 15,
     theme: 'dark', // dark | light | auto
     tutorLang: 'pl',
+    tutorThread: { de: '', en: '', pl: '' }, // открытый чат репетитора на каждом языке ('' — последний, 'new' — новый пустой)
     prefsUpdated: '', // когда менялись уровни/языки — для синхронизации между устройствами
   };
   const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -124,20 +127,119 @@
   }
   L.merge = merge;
 
+  /* ---------- Чаты репетитора: несколько на каждый язык (как в ChatGPT) ----------
+     Чат = { id, lang, title, titleAt, created, updated, msgs: [{ role, content, at }] }.
+     titleAt — когда название задали (при слиянии побеждает более позднее), updated — последнее изменение.
+     Удалённые чаты помнятся в threadsDeleted (id → когда удалён), чтобы не «воскресали» при синхронизации. */
+  L.CHAT_MAX = 200;
+  const isoStr = (x) => String(x || '');
+  L.msgKey = (m) => isoStr(m.at) + '|' + m.role + '|' + String(m.content).slice(0, 80);
+  L.cleanMsg = (m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content), at: isoStr(m.at) });
+  const cutTitle = (s, n = 46) => {
+    s = String(s || '').replace(/\s+/g, ' ').trim();
+    if (s.length <= n) return s;
+    const cut = s.slice(0, n - 1);
+    return (cut.lastIndexOf(' ') > n * 0.6 ? cut.slice(0, cut.lastIndexOf(' ')) : cut).replace(/[\s,.;:!?—–-]+$/, '') + '…';
+  };
+  // Название чата — из первого сообщения; для быстрых кнопок — короткая подпись
+  L.autoTitle = function (text) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    const lvl = (s.match(/уровн[яеь]\s+(A1|A2|B1|B2|C1)/i) || [])[1];
+    const tail = lvl ? ' · ' + lvl.toUpperCase() : '';
+    if (/^Дай мне одно задание на перевод/i.test(s)) return '🎯 Задание на перевод' + tail;
+    if (/^Давай поговорим/i.test(s)) return '💬 Разговор' + tail;
+    if (/^Вот фразы из моего блокнота/i.test(s)) return '📒 По моим записям';
+    let m = s.match(/^Проверь мой текст и объясни ошибки:\s*(.*)$/i);
+    if (m) return '📝 ' + (cutTitle(m[1], 40) || 'Проверка текста');
+    m = s.match(/^Объясни простыми словами:\s*(.*)$/i);
+    if (m) return '❓ ' + (cutTitle(m[1], 40) || 'Правило');
+    return cutTitle(s) || 'Новый чат';
+  };
+  L.canonThread = (t) => {
+    const msgs = (Array.isArray(t.msgs) ? t.msgs : []).filter((m) => m && m.content).map(L.cleanMsg);
+    const first = msgs[0] ? msgs[0].at : '';
+    const last = msgs.length ? msgs[msgs.length - 1].at : '';
+    return {
+      id: String(t.id),
+      lang: String(t.lang),
+      title: String(t.title || '') || L.autoTitle((msgs.find((m) => m.role === 'user') || msgs[0] || {}).content),
+      titleAt: isoStr(t.titleAt),
+      created: isoStr(t.created) || first,
+      updated: [isoStr(t.updated), last].sort().pop(),
+      msgs,
+    };
+  };
+  // Старый формат (один чат на язык) → первый чат своего языка. id постоянный, чтобы ПК и iPhone получили один и тот же чат.
+  L.legacyThreads = function (chats, cleared) {
+    const out = [];
+    L.LEARN.forEach((l) => {
+      const cl = isoStr((cleared || {})[l]);
+      const src = chats && Array.isArray(chats[l]) ? chats[l] : [];
+      const msgs = src.filter((m) => m && m.content && !(cl && m.at && isoStr(m.at) <= cl)).map(L.cleanMsg);
+      if (!msgs.length) return;
+      msgs.sort((x, y) => x.at.localeCompare(y.at));
+      out.push(L.canonThread({ id: 'legacy-' + l, lang: l, title: '', titleAt: '', created: msgs[0].at, updated: msgs[msgs.length - 1].at, msgs }));
+    });
+    return out;
+  };
+  // Слияние нескольких списков чатов: сообщения объединяются, название — у более позднего titleAt; удалённые отбрасываются.
+  // При равенстве побеждает список, который передан первым (в синхронизации это облако).
+  L.mergeThreads = function (lists, deleted) {
+    deleted = deleted || {};
+    const byId = new Map();
+    lists.forEach((list) => (Array.isArray(list) ? list : []).forEach((raw) => {
+      if (!raw || !raw.id || !L.LEARN.includes(raw.lang)) return;
+      const t = L.canonThread(raw);
+      const ex = byId.get(t.id);
+      if (!ex) { byId.set(t.id, t); return; }
+      const seen = new Set(ex.msgs.map(L.msgKey));
+      t.msgs.forEach((m) => { const k = L.msgKey(m); if (!seen.has(k)) { seen.add(k); ex.msgs.push(m); } });
+      ex.msgs.sort((x, y) => x.at.localeCompare(y.at));
+      if (t.titleAt > ex.titleAt) { ex.title = t.title; ex.titleAt = t.titleAt; }
+      if (t.updated > ex.updated) ex.updated = t.updated;
+      if (t.created && (!ex.created || t.created < ex.created)) ex.created = t.created;
+    }));
+    return [...byId.values()]
+      .filter((t) => t.msgs.length && !(deleted[t.id] && deleted[t.id] >= t.updated))
+      .map((t) => { if (t.msgs.length > L.CHAT_MAX) t.msgs = t.msgs.slice(-L.CHAT_MAX); return t; })
+      .sort((x, y) => y.created.localeCompare(x.created) || x.id.localeCompare(y.id));
+  };
+  // Заменяет список чатов «на месте»: идущий ответ репетитора держит ссылку на объект чата и его массив сообщений
+  L.setThreads = function (list) {
+    const cur = L.state.threads;
+    const old = new Map(cur.map((t) => [t.id, t]));
+    const next = list.map((t) => {
+      const ex = old.get(t.id);
+      if (!ex) return t;
+      const msgs = ex.msgs;
+      Object.assign(ex, t, { msgs });
+      msgs.splice(0, msgs.length, ...t.msgs);
+      return ex;
+    });
+    cur.splice(0, cur.length, ...next);
+  };
+
   L.state = {
     settings: merge(DEFAULT_SETTINGS, L.load('settings', {})),
     notes: L.load('notes', []),
-    chats: merge({ de: [], en: [], pl: [] }, L.load('chats', {})),
+    threads: L.load('threads', null),
+    threadsDeleted: L.load('threadsDeleted', {}), // id удалённого чата → когда удалён
     stats: merge({ days: {} }, L.load('stats', {})),
     history: L.load('history', []),
     deleted: L.load('deleted', {}), // id удалённой записи → когда удалена (чтобы она не «воскресла» при синхронизации)
-    chatCleared: L.load('chatCleared', {}), // язык → когда очищен чат
   };
   L.state.notes = (Array.isArray(L.state.notes) ? L.state.notes : [])
     .filter((n) => n && n.id)
     .map((n) => Object.assign({ note: '', tags: [], src: 'manual', srs: {}, created: new Date().toISOString() }, n, { t: L.cleanT(n.t) }));
   if (!Array.isArray(L.state.history)) L.state.history = [];
-  L.LEARN.forEach((l) => { if (!Array.isArray(L.state.chats[l])) L.state.chats[l] = []; });
+  if (!L.state.threadsDeleted || typeof L.state.threadsDeleted !== 'object') L.state.threadsDeleted = {};
+  if (Array.isArray(L.state.threads)) {
+    L.state.threads = L.mergeThreads([L.state.threads], L.state.threadsDeleted);
+  } else {
+    // Первый запуск новой версии: переносим старые чаты (lingua.chats) — сам старый ключ не трогаем, он остаётся копией
+    L.state.threads = L.mergeThreads([L.legacyThreads(L.load('chats', {}), L.load('chatCleared', {}))], L.state.threadsDeleted);
+    try { localStorage.setItem(PREFIX + 'threads', JSON.stringify(L.state.threads)); } catch (e) { console.warn('MERCY: чаты не перенеслись', e); }
+  }
 
   /* ---------- События ---------- */
   const listeners = {};
@@ -148,7 +250,30 @@
 
   L.saveSettings = () => L.store('settings', L.state.settings);
   L.saveNotes = () => { L.store('notes', L.state.notes); L.store('deleted', L.state.deleted); L.emit('notes'); };
-  L.saveChats = () => { L.store('chats', L.state.chats); L.store('chatCleared', L.state.chatCleared); L.emit('chats'); };
+  L.saveChats = () => { L.store('threads', L.state.threads); L.store('threadsDeleted', L.state.threadsDeleted); L.emit('chats'); };
+  L.threadById = (id) => L.state.threads.find((t) => t.id === id);
+  L.threadsOf = (lang) => L.state.threads.filter((t) => t.lang === lang).sort((a, b) => b.updated.localeCompare(a.updated) || b.created.localeCompare(a.created));
+  L.newThread = function (lang, firstText, title) {
+    const now = new Date().toISOString();
+    const t = { id: L.uid(), lang, title: title || L.autoTitle(firstText), titleAt: now, created: now, updated: now, msgs: [] };
+    L.state.threads.unshift(t);
+    return t;
+  };
+  L.renameThread = function (id, title) {
+    const t = L.threadById(id);
+    title = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!t || !title || title === t.title) return;
+    t.title = title;
+    t.titleAt = new Date().toISOString(); // updated не трогаем: переименованный чат остаётся на своём месте в списке
+    L.saveChats();
+  };
+  L.deleteThread = function (id) {
+    const i = L.state.threads.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    L.state.threads.splice(i, 1);
+    L.state.threadsDeleted[id] = new Date().toISOString();
+    L.saveChats();
+  };
   L.saveStats = () => L.store('stats', L.state.stats);
   L.saveHistory = () => L.store('history', L.state.history);
   /* уровни, языки и «новых в день» — общие для всех устройств */
@@ -414,6 +539,9 @@
     refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/>',
     key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9"/><path d="m16 7 3 3"/>',
     bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
+    menu: '<path d="M4 6.5h16M4 12h16M4 17.5h16"/>',
+    next: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
+    quote: '<path d="M10 7H6.5A2.5 2.5 0 0 0 4 9.5V13h5v-3H7"/><path d="M20 7h-3.5A2.5 2.5 0 0 0 14 9.5V13h5v-3h-2"/><path d="M9 13c0 2.5-1.2 4-4 4.5"/><path d="M19 13c0 2.5-1.2 4-4 4.5"/>',
   };
   L.icon = (name, size = 18) =>
     `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -1199,8 +1327,8 @@
 /* ===== js/sync.js ===== */
 /* Lingua · синхронизация ПК ↔ телефон через скрытый (secret) GitHub Gist.
    На каждом устройстве — полная копия данных. Синхронизация = скачать облако → слить с локальным → загрузить итог.
-   Слияние: у каждой записи побеждает более свежая версия (поле updated); удаления помнятся 180 дней;
-   чаты объединяются по сообщениям; статистика — максимум за день. Токен хранится только в этом браузере. */
+   Слияние: у каждой записи побеждает более свежая версия (поле updated); удаления записей и чатов помнятся 180 дней;
+   чаты репетитора объединяются по id и сообщениям; статистика — максимум за день. Токен хранится только в этом браузере. */
 (function () {
   'use strict';
   const L = window.L;
@@ -1330,25 +1458,14 @@
       .map(canonNote)
       .sort((x, y) => y.created.localeCompare(x.created) || x.id.localeCompare(y.id));
 
-    const chats = {}, chatCleared = {};
-    L.LEARN.forEach((l) => {
-      const c1 = String((a.chatCleared || {})[l] || ''), c2 = String((b.chatCleared || {})[l] || '');
-      const cl = c1 > c2 ? c1 : c2;
-      if (cl) chatCleared[l] = cl;
-      const seen = new Set();
-      const list = [];
-      ((b.chats || {})[l] || []).concat((a.chats || {})[l] || []).forEach((m) => {
-        if (!m || !m.content) return;
-        const at = String(m.at || '');
-        if (cl && at && at <= cl) return;
-        const key = at + '|' + m.role + '|' + String(m.content).slice(0, 80);
-        if (seen.has(key)) return;
-        seen.add(key);
-        list.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content), at });
-      });
-      list.sort((x, y) => x.at.localeCompare(y.at));
-      chats[l] = list.slice(-200);
+    // Чаты репетитора: несколько на язык. Удалённые помнятся (threadsDeleted), как записи.
+    // Старый формат в облаке (chats по языкам — его пишет ещё не обновлённое устройство) превращается в первый чат языка.
+    const threadsDeleted = {};
+    [b.threadsDeleted || {}, a.threadsDeleted || {}].forEach((src) => {
+      Object.keys(src).forEach((id) => { if (!threadsDeleted[id] || String(src[id]) > threadsDeleted[id]) threadsDeleted[id] = String(src[id]); });
     });
+    Object.keys(threadsDeleted).forEach((id) => { if (threadsDeleted[id] < cutoff) delete threadsDeleted[id]; });
+    const threads = L.mergeThreads([b.threads, L.legacyThreads(b.chats, b.chatCleared), a.threads], threadsDeleted);
 
     const days = {};
     [(b.stats || {}).days || {}, (a.stats || {}).days || {}].forEach((src) => {
@@ -1363,7 +1480,7 @@
     const pa = a.prefs || {}, pb = b.prefs || {};
     const prefs = canonPrefs(String(pa.updated || '') > String(pb.updated || '') ? pa : pb);
 
-    return { app: 'lingua', v: 1, notes, deleted: sortObj(deleted), chats, chatCleared: sortObj(chatCleared), stats: { days: sortedDays }, prefs };
+    return { app: 'lingua', v: 2, notes, deleted: sortObj(deleted), threads, threadsDeleted: sortObj(threadsDeleted), stats: { days: sortedDays }, prefs };
   }
   sync.merge = merge; // для проверки
 
@@ -1372,8 +1489,8 @@
     return {
       notes: L.state.notes,
       deleted: L.state.deleted,
-      chats: L.state.chats,
-      chatCleared: L.state.chatCleared,
+      threads: L.state.threads,
+      threadsDeleted: L.state.threadsDeleted,
       stats: L.state.stats,
       prefs: { updated: s.prefsUpdated, levels: s.levels, learn: s.learn, newPerDay: s.newPerDay },
     };
@@ -1385,11 +1502,8 @@
       // массивы меняем «на месте»: открытые разделы (например, идущий ответ репетитора) держат ссылки на них
       L.state.notes.splice(0, L.state.notes.length, ...m.notes);
       L.state.deleted = m.deleted;
-      L.LEARN.forEach((l) => {
-        if (!Array.isArray(L.state.chats[l])) L.state.chats[l] = [];
-        L.state.chats[l].splice(0, L.state.chats[l].length, ...m.chats[l]);
-      });
-      L.state.chatCleared = m.chatCleared;
+      L.setThreads(m.threads);
+      L.state.threadsDeleted = m.threadsDeleted;
       L.state.stats.days = m.stats.days;
       const s = L.state.settings;
       if (m.prefs.updated && m.prefs.updated !== s.prefsUpdated) {
@@ -1551,7 +1665,18 @@
     const langs = L.LEARN.filter((l) => s.learn[l]);
 
     el.innerHTML = `
+      <a class="mobile-brand" href="#home" aria-label="MERCY"><img src="icon.svg" alt="" width="30" height="30"><span class="brand-name">MERCY</span></a>
       <header class="page-head"><div><h1>${greeting()}! 👋</h1><p class="sub">${L.esc(dateStr)}${L.sync.enabled() ? ` · ☁ ${L.esc(L.sync.label())}` : ''}</p></div></header>
+
+      ${L.isFileCopy() ? `
+      <div class="banner" style="border-color:color-mix(in srgb, var(--warn) 55%, var(--border))">
+        <div class="banner-ico" style="color:var(--warn);background:color-mix(in srgb, var(--warn) 14%, transparent)">⚠️</div>
+        <div class="grow"><b>Это версия из файла — она не синхронизируется с телефоном.</b>
+          <div class="hint">Записей здесь: <b>${L.state.notes.length}</b>. Чтобы перенести их на сайт и в iPhone: 1) нажми «Скачать копию»; 2) открой сайт → Настройки → Данные → «Восстановить из копии» и выбери скачанный файл. Дальше пользуйся только сайтом.</div>
+        </div>
+        <button type="button" class="btn primary" data-export>${L.icon('download')}Скачать копию</button>
+        <a class="btn" href="${L.SITE_URL}#settings" target="_blank" rel="noopener">Открыть сайт</a>
+      </div>` : ''}
 
       ${L.ai.ready() ? '' : `
       <div class="banner">
@@ -1597,10 +1722,15 @@
         <a class="qa" href="#translate"><span class="qa-ico">${L.icon('translate', 20)}</span><span>Перевести<small>RU ⇄ DE · EN · PL</small></span></a>
         <a class="qa" href="#notes" data-capture><span class="qa-ico">${L.icon('edit', 20)}</span><span>Быстрая запись<small>как в Телеге</small></span></a>
         <a class="qa" href="#tutor"><span class="qa-ico">${L.icon('chat', 20)}</span><span>Задание от репетитора<small>${L.badge(s.tutorLang)} уровень ${L.esc(s.levels[s.tutorLang] || '')}</small></span></a>
-      </div>`;
+      </div>
+
+      <div class="home-quote" data-wisdom="compact"></div>`;
+    L.wisdom.refresh();
 
     const cap = el.querySelector('[data-capture]');
     if (cap) cap.addEventListener('click', () => { L.focusCapture = true; });
+    const exp = el.querySelector('[data-export]');
+    if (exp) exp.addEventListener('click', () => L.exportBackup());
   }
 
   L.views.home = {
@@ -2094,7 +2224,7 @@
     }
     list.innerHTML = items.slice(0, state.limit).map(noteHTML).join('');
     moreBtn.hidden = items.length <= state.limit;
-    moreBtn.textContent = `Показать ещё (${items.length - state.limit})`;
+    if (!moreBtn.hidden) moreBtn.textContent = `Показать ещё (${items.length - state.limit})`;
   }
 
   function onListClick(e) {
@@ -2588,14 +2718,31 @@
 })();
 
 /* ===== js/view-tutor.js ===== */
-/* Lingua · Репетитор: отдельный чат на каждый язык (как закреплённые чаты в ChatGPT), задания, разбор ошибок */
+/* MERCY · Репетитор: несколько чатов на каждый язык (список сбоку, как в ChatGPT), задания, разбор ошибок */
 (function () {
   'use strict';
   const L = window.L;
   let el, msgsEl, ta, sendBtn, fitTa;
   let ctrl = null, streaming = false;
+  let shown = { id: null, n: -1 }; // какой чат и сколько сообщений сейчас нарисовано
   const lang = () => (L.LEARN.includes(L.state.settings.tutorLang) ? L.state.settings.tutorLang : 'pl');
-  const chat = () => L.state.chats[lang()];
+
+  /* ---------- Текущий чат ---------- */
+  function cur() {
+    const l = lang();
+    const want = (L.state.settings.tutorThread || {})[l];
+    if (want === 'new') return null;
+    const t = want && L.threadById(want);
+    if (t && t.lang === l) return t;
+    return L.threadsOf(l)[0] || null; // по умолчанию — последний чат языка
+  }
+  function setCur(id) {
+    const s = L.state.settings;
+    if (!s.tutorThread || typeof s.tutorThread !== 'object') s.tutorThread = {};
+    s.tutorThread[lang()] = id || 'new';
+    L.saveSettings();
+  }
+  const busyToast = () => L.toast('Репетитор ещё отвечает — подожди или нажми ■', 'info', 3000);
 
   function mount(root) {
     el = root;
@@ -2605,20 +2752,38 @@
         <span class="grow"></span>
         <div class="seg" id="tuLang">${L.LEARN.map((l) => `<button type="button" data-l="${l}">${L.badge(l)}<span class="name">${L.LANGS[l].name}</span></button>`).join('')}</div>
         <select class="select sm" id="tuLevel" aria-label="Уровень">${L.LEVELS.map((v) => `<option value="${v}">${v}</option>`).join('')}</select>
-        <button type="button" class="btn ghost sm" id="tuNew" title="Очистить этот чат">${L.icon('refresh', 16)}Новый чат</button>
       </header>
-      <div class="card tutor">
-        <div class="msgs" id="tuMsgs" aria-live="polite"></div>
-        <div class="quick" id="tuQuick">
-          <button type="button" class="chip" data-q="task">🎯 Дай задание</button>
-          <button type="button" class="chip" data-q="notes">📒 По моим записям</button>
-          <button type="button" class="chip" data-q="talk">💬 Поговорим</button>
-          <button type="button" class="chip" data-q="check">📝 Проверь мой текст</button>
-          <button type="button" class="chip" data-q="rule">❓ Объясни правило</button>
-        </div>
-        <div class="composer">
-          <textarea class="textarea" id="tuInput" rows="1" placeholder="Напиши ответ или вопрос…  (Enter — отправить, Shift+Enter — новая строка)"></textarea>
-          <button type="button" class="send-btn" id="tuSend" title="Отправить" aria-label="Отправить">${L.icon('send', 20)}</button>
+      <div class="tutor-wrap">
+        <aside class="threads" id="tuSide" aria-label="Чаты">
+          <div class="threads-head">
+            <b>Чаты</b><span class="hint" id="tuSideLang"></span>
+            <span class="grow"></span>
+            <button type="button" class="icon-btn threads-close" data-act="close-side" aria-label="Закрыть список чатов">${L.icon('x')}</button>
+          </div>
+          <button type="button" class="btn primary sm full" data-act="new">${L.icon('plus', 16)}Новый чат</button>
+          <div class="threads-list" id="tuList"></div>
+        </aside>
+        <div class="threads-backdrop" data-act="close-side"></div>
+        <div class="card tutor">
+          <div class="chat-top">
+            <button type="button" class="btn ghost sm side-btn" data-act="open-side" title="Список чатов">${L.icon('menu', 18)}Чаты <b id="tuCount"></b></button>
+            <span class="chat-title ellipsis" id="tuTitle"></span>
+            <button type="button" class="icon-btn" data-act="rename-cur" id="tuRen" title="Переименовать чат">${L.icon('edit', 16)}</button>
+            <button type="button" class="icon-btn" data-act="delete-cur" id="tuDel" title="Удалить чат">${L.icon('trash', 16)}</button>
+            <button type="button" class="icon-btn new-btn" data-act="new" title="Новый чат" aria-label="Новый чат">${L.icon('plus', 18)}</button>
+          </div>
+          <div class="msgs" id="tuMsgs" aria-live="polite"></div>
+          <div class="quick" id="tuQuick">
+            <button type="button" class="chip" data-q="task">🎯 Дай задание</button>
+            <button type="button" class="chip" data-q="notes">📒 По моим записям</button>
+            <button type="button" class="chip" data-q="talk">💬 Поговорим</button>
+            <button type="button" class="chip" data-q="check">📝 Проверь мой текст</button>
+            <button type="button" class="chip" data-q="rule">❓ Объясни правило</button>
+          </div>
+          <div class="composer">
+            <textarea class="textarea" id="tuInput" rows="1" placeholder="Напиши ответ или вопрос…  (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+            <button type="button" class="send-btn" id="tuSend" title="Отправить" aria-label="Отправить">${L.icon('send', 20)}</button>
+          </div>
         </div>
       </div>`;
     msgsEl = L.$('#tuMsgs', el);
@@ -2634,7 +2799,8 @@
     sendBtn.addEventListener('click', () => { if (streaming) { if (ctrl) ctrl.abort(); } else submit(); });
     L.$('#tuLang', el).addEventListener('click', (e) => {
       const b = e.target.closest('[data-l]');
-      if (!b || streaming) return;
+      if (!b) return;
+      if (streaming) { busyToast(); return; }
       L.state.settings.tutorLang = b.dataset.l;
       L.saveSettings();
       show();
@@ -2644,19 +2810,20 @@
       L.touchPrefs();
       head();
     });
-    L.$('#tuNew', el).addEventListener('click', async () => {
-      if (streaming || !chat().length) return;
-      if (await L.confirm(`Очистить чат с репетитором (${L.LANGS[lang()].name})? Записи в блокноте останутся.`, { ok: 'Очистить', danger: true })) {
-        L.state.chats[lang()] = [];
-        L.state.chatCleared[lang()] = new Date().toISOString();
-        L.saveChats();
-        renderMsgs();
-      }
-    });
     L.$('#tuQuick', el).addEventListener('click', (e) => { const b = e.target.closest('[data-q]'); if (b) quick(b.dataset.q); });
+    el.addEventListener('click', onAct);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && el.classList.contains('side-open')) side(false); });
     // не теряем выделение текста при нажатии на кнопки сообщения
     msgsEl.addEventListener('mousedown', (e) => { if (e.target.closest('.msg-actions button')) e.preventDefault(); });
     msgsEl.addEventListener('click', onMsgClick);
+    // пришли данные с другого устройства — обновляем список и, если надо, открытый чат
+    L.on('sync', () => {
+      if (!el || el.hidden || streaming) return;
+      renderList();
+      const t = cur();
+      if ((t ? t.id : null) !== shown.id || (t && t.msgs.length !== shown.n)) renderMsgs();
+      else top();
+    });
   }
 
   function head() {
@@ -2664,12 +2831,107 @@
     L.$$('#tuLang button', el).forEach((b) => b.classList.toggle('on', b.dataset.l === l));
     L.$('#tuLevel', el).value = L.state.settings.levels[l] || 'A2';
     L.$('#tuSub', el).textContent = `${L.LANGS[l].name} · уровень ${L.state.settings.levels[l] || 'A2'} · ${L.ai.ready() ? 'ИИ: ' + L.ai.name() : 'ИИ не подключён'}`;
+    L.$('#tuSideLang', el).textContent = '· ' + L.LANGS[l].name;
   }
 
   function show() {
     head();
+    renderList();
     renderMsgs();
     if (L.finePointer()) setTimeout(() => ta.focus(), 60);
+  }
+
+  /* ---------- Список чатов ---------- */
+  function group(iso) {
+    const k = iso ? L.dayKey(new Date(iso)) : '';
+    const today = L.today();
+    if (k === today) return 'Сегодня';
+    if (k === L.addDays(today, -1)) return 'Вчера';
+    if (k && k >= L.addDays(today, -7)) return 'Последние 7 дней';
+    return 'Раньше';
+  }
+  function renderList() {
+    const list = L.threadsOf(lang());
+    const c = cur();
+    let html = '', last = '';
+    list.forEach((t) => {
+      const g = group(t.updated);
+      if (g !== last) { html += `<div class="th-group">${g}</div>`; last = g; }
+      html += `<div class="th ${c && c.id === t.id ? 'on' : ''}" data-id="${L.esc(t.id)}">
+        <button type="button" class="th-open" data-act="open" title="${L.esc(t.title)}"><span class="ellipsis">${L.esc(t.title)}</span></button>
+        <span class="th-acts">
+          <button type="button" class="icon-btn" data-act="rename" title="Переименовать" aria-label="Переименовать">${L.icon('edit', 15)}</button>
+          <button type="button" class="icon-btn" data-act="delete" title="Удалить" aria-label="Удалить">${L.icon('trash', 15)}</button>
+        </span>
+      </div>`;
+    });
+    L.$('#tuList', el).innerHTML = html || `<p class="hint th-empty">Здесь будут твои чаты на ${L.LANGS[lang()].prep}. Нажми кнопку ниже в чате или просто напиши.</p>`;
+    L.$('#tuCount', el).textContent = list.length ? String(list.length) : '';
+    top();
+  }
+  function top() {
+    const t = cur();
+    L.$('#tuTitle', el).textContent = t ? t.title : 'Новый чат';
+    L.$('#tuRen', el).hidden = !t;
+    L.$('#tuDel', el).hidden = !t;
+  }
+  function side(open) { el.classList.toggle('side-open', !!open); }
+
+  function onAct(e) {
+    const b = e.target.closest('[data-act]');
+    if (!b || !el.contains(b) || b.closest('.msgs')) return;
+    const act = b.dataset.act;
+    if (act === 'open-side') { side(true); return; }
+    if (act === 'close-side') { side(false); return; }
+    if (streaming) { busyToast(); return; }
+    const row = b.closest('.th');
+    const id = row ? row.dataset.id : (cur() || {}).id;
+    if (act === 'new') {
+      setCur('new');
+      side(false);
+      renderList();
+      renderMsgs();
+      if (L.finePointer()) ta.focus();
+    } else if (act === 'open') {
+      setCur(id);
+      side(false);
+      renderList();
+      renderMsgs();
+    } else if (act === 'rename' || act === 'rename-cur') {
+      if (id) rename(id);
+    } else if (act === 'delete' || act === 'delete-cur') {
+      if (id) remove(id);
+    }
+  }
+
+  function rename(id) {
+    const t = L.threadById(id);
+    if (!t) return;
+    const body = document.createElement('div');
+    body.innerHTML = `<label class="field"><span>Название чата</span><input class="input" maxlength="80" value="${L.esc(t.title)}"></label>`;
+    const input = body.querySelector('input');
+    const save = () => { L.renameThread(id, input.value); renderList(); };
+    const m = L.modal({
+      title: 'Переименовать чат',
+      body,
+      actions: [{ label: 'Отмена' }, { label: 'Сохранить', kind: 'primary', onClick: save }],
+    });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); save(); m.close(); } });
+    input.focus(); // сразу, чтобы набранный текст не ушёл в поле сообщения
+    input.select();
+  }
+
+  async function remove(id) {
+    const t = L.threadById(id);
+    if (!t) return;
+    const ok = await L.confirm(`Удалить чат «${t.title}»? Сообщения пропадут на всех устройствах. Записи в блокноте останутся.`, { ok: 'Удалить', danger: true, title: 'Удалить чат?' });
+    if (!ok || !L.threadById(id)) return;
+    const wasCur = cur() === t;
+    L.deleteThread(id);
+    if (wasCur) { L.state.settings.tutorThread[lang()] = ''; L.saveSettings(); } // откроется последний оставшийся
+    renderList();
+    renderMsgs();
+    L.toast('Чат удалён', 'ok', 2500);
   }
 
   /* ---------- Сообщения ---------- */
@@ -2678,9 +2940,9 @@
     return `<div class="tutor-intro">
       <div class="big">👋</div>
       <h2>Репетитор ${L.LANGS[l].gen} языка</h2>
-      <p>Объясняет по-русски, исправляет ошибки, даёт задания по одному — как твой чат в ChatGPT, только рядом с блокнотом и карточками.</p>
+      <p>Объясняет по-русски, исправляет ошибки, даёт задания по одному. Каждый разговор — отдельный чат, как в ChatGPT: список чатов ${L.finePointer() ? 'слева' : 'открывается кнопкой «Чаты»'}.</p>
       ${L.ai.ready()
-        ? '<p class="hint">Нажми кнопку ниже или просто напиши вопрос.<br>Чтобы сохранить фразу из ответа — выдели её и нажми ⭐.</p>'
+        ? '<p class="hint">Нажми кнопку ниже или просто напиши вопрос — так начнётся новый чат.<br>Чтобы сохранить фразу из ответа — выдели её и нажми ⭐.</p>'
         : '<p><a class="btn primary" href="#settings">Подключить ИИ (Gemini — бесплатно)</a></p>'}
     </div>`;
   }
@@ -2694,8 +2956,11 @@
       </div></div>`;
   }
   function renderMsgs() {
-    const list = chat();
+    const t = cur();
+    const list = t ? t.msgs : [];
     msgsEl.innerHTML = list.length ? list.map(msgHTML).join('') : intro();
+    shown = { id: t ? t.id : null, n: list.length };
+    top();
     scrollDown(true);
   }
   function scrollDown(force) {
@@ -2718,22 +2983,27 @@
     ta.value = '';
     fitTa();
   }
-  function send(text) {
+  function send(text, title) {
     if (!L.ai.ready()) {
       L.toast('Сначала подключи ИИ в Настройках (Gemini — бесплатно).', 'error', 6000, { label: 'Открыть', onClick: () => { location.hash = '#settings'; } });
       return false;
     }
-    chat().push({ role: 'user', content: text, at: new Date().toISOString() });
+    let t = cur();
+    if (!t) { t = L.newThread(lang(), text, title); setCur(t.id); }
+    const now = new Date().toISOString();
+    t.msgs.push({ role: 'user', content: text, at: now });
+    t.updated = now;
     L.saveChats();
     L.bump('tutor');
+    renderList();
     renderMsgs();
-    generate();
+    generate(t);
     return true;
   }
 
-  async function generate() {
-    const lg = lang();
-    const list = L.state.chats[lg];
+  async function generate(t) {
+    const lg = t.lang;
+    const list = t.msgs;
     const holder = document.createElement('div');
     holder.className = 'msg assistant';
     holder.innerHTML = '<div class="md"><span class="typing"><i></i><i></i><i></i></span></div>';
@@ -2743,6 +3013,11 @@
     ctrl = new AbortController();
     let full = '', raf = 0;
     const mdEl = holder.querySelector('.md');
+    const done = (content) => {
+      const at = new Date().toISOString();
+      list.push({ role: 'assistant', content, at });
+      t.updated = at;
+    };
     try {
       full = await L.ai.chat({
         system: L.ai.tutorSystem(lg),
@@ -2756,10 +3031,10 @@
         },
       });
       if (!full.trim()) throw new Error('ИИ прислал пустой ответ. Попробуй ещё раз.');
-      list.push({ role: 'assistant', content: full, at: new Date().toISOString() });
+      done(full);
     } catch (e) {
       if (e.name === 'AbortError') {
-        if (full.trim()) list.push({ role: 'assistant', content: full + '\n\n_(остановлено)_', at: new Date().toISOString() });
+        if (full.trim()) done(full + '\n\n_(остановлено)_');
       } else {
         if (raf) cancelAnimationFrame(raf);
         raf = 0;
@@ -2774,12 +3049,15 @@
       }
     } finally {
       if (raf) cancelAnimationFrame(raf);
-      if (list.length > 200) list.splice(0, list.length - 200);
+      if (list.length > L.CHAT_MAX) list.splice(0, list.length - L.CHAT_MAX);
       L.saveChats();
     }
     setStreaming(false);
     ctrl = null;
-    if (lang() === lg && !el.hidden) renderMsgs();
+    if (!el.hidden) {
+      renderList();
+      if (cur() === t) renderMsgs();
+    }
   }
 
   /* ---------- Быстрые кнопки ---------- */
@@ -2799,7 +3077,7 @@
     ta.setSelectionRange(ta.value.length, ta.value.length);
   }
   function quick(kind) {
-    if (streaming) return;
+    if (streaming) { busyToast(); return; }
     const lg = lang();
     const Lg = L.LANGS[lg];
     const level = L.state.settings.levels[lg] || 'A2';
@@ -2828,14 +3106,14 @@
   function onMsgClick(e) {
     const b = e.target.closest('[data-act]');
     if (!b) return;
+    const t = cur();
     if (b.dataset.act === 'retry') {
       b.closest('.msg').remove();
-      const list = chat();
-      if (list.length && list[list.length - 1].role === 'user') generate();
+      if (t && t.msgs.length && t.msgs[t.msgs.length - 1].role === 'user' && !streaming) generate(t);
       return;
     }
     const msg = b.closest('.msg');
-    const m = msg && chat()[Number(msg.dataset.i)];
+    const m = msg && t && t.msgs[Number(msg.dataset.i)];
     if (!m) return;
     const sel = selectionIn(msg);
     if (b.dataset.act === 'copy') L.copy(sel || L.stripMd(m.content));
@@ -2889,7 +3167,7 @@
   }
   function syncBlock() {
     const info = L.sync.info();
-    const tokenUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=' + encodeURIComponent('Lingua ' + deviceName());
+    const tokenUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=' + encodeURIComponent('MERCY ' + deviceName());
     if (!L.sync.enabled()) {
       return `
         <p class="hint" style="margin-top:0">Записи, карточки, чаты и уровни будут одинаковыми на компьютере и телефоне. Хранятся в скрытом Gist в твоём GitHub — бесплатно.</p>
@@ -3008,7 +3286,7 @@
     const s = L.state.settings;
     const day = L.state.stats.days[L.today()] || {};
     const bytes = Object.keys(localStorage).filter((k) => k.startsWith(L.PREFIX)).reduce((a, k) => a + (localStorage.getItem(k) || '').length * 2, 0);
-    const msgs = L.LEARN.reduce((a, l) => a + L.state.chats[l].length, 0);
+    const msgs = L.state.threads.reduce((a, t) => a + t.msgs.length, 0);
     el.innerHTML = `
       <header class="page-head"><div><h1>Настройки</h1><p class="sub">Данные хранятся в этом браузере${L.sync.enabled() ? ' и в облачной копии в твоём GitHub' : ''}.</p></div></header>
 
@@ -3067,7 +3345,7 @@
 
       <section class="card">
         <h2>${L.icon('download')} Данные</h2>
-        <p class="hint">Записей: <b>${L.state.notes.length}</b> · сообщений в чатах: <b>${msgs}</b> · занято ≈ <b>${Math.ceil(bytes / 1024)} КБ</b> из ~5 000 КБ.<br>
+        <p class="hint">Записей: <b>${L.state.notes.length}</b> · чатов: <b>${L.state.threads.length}</b> · сообщений в чатах: <b>${msgs}</b> · занято ≈ <b>${Math.ceil(bytes / 1024)} КБ</b> из ~5 000 КБ.<br>
           Данные живут в этом браузере. Если очистить «данные сайтов» в браузере — записи пропадут, поэтому раз в неделю скачивай копию.</p>
         <div class="row">
           <button type="button" class="btn" data-act="export">${L.icon('download')}Скачать резервную копию</button>
@@ -3144,14 +3422,16 @@
   /* ---------- Резервная копия ---------- */
   function exportData() {
     const settings = Object.assign({}, L.state.settings, { geminiKey: '', openaiKey: '' });
-    const data = { app: 'lingua', version: 1, exported: new Date().toISOString(), notes: L.state.notes, chats: L.state.chats, stats: L.state.stats, history: L.state.history, settings };
-    L.download(`lingua-backup-${L.today()}.json`, JSON.stringify(data, null, 1));
+    // app: 'lingua' — внутреннее имя формата, его не меняем, чтобы старые и новые копии читались одинаково
+    const data = { app: 'lingua', version: 2, exported: new Date().toISOString(), notes: L.state.notes, threads: L.state.threads, threadsDeleted: L.state.threadsDeleted, stats: L.state.stats, history: L.state.history, settings };
+    L.download(`mercy-backup-${L.today()}.json`, JSON.stringify(data, null, 1));
     L.toast('Копия скачана (ключи в неё не попадают)', 'ok', 4000);
   }
+  L.exportBackup = exportData;
   async function importData(file) {
     let data;
     try { data = JSON.parse(await file.text()); } catch (e) { L.toast('Не получилось прочитать файл копии.', 'error'); return; }
-    if (!data || data.app !== 'lingua' || !Array.isArray(data.notes)) { L.toast('Это не резервная копия Lingua.', 'error', 5000); return; }
+    if (!data || data.app !== 'lingua' || !Array.isArray(data.notes)) { L.toast('Это не резервная копия MERCY (Lingua).', 'error', 5000); return; }
     const byId = new Map(L.state.notes.map((n) => [n.id, n]));
     let added = 0, updated = 0;
     for (const raw of data.notes) {
@@ -3161,14 +3441,16 @@
       if (!ex) { byId.set(n.id, n); added++; }
       else if (String(n.updated || '') > String(ex.updated || '')) { byId.set(n.id, n); updated++; }
     }
-    if (!(await L.confirm(`В копии ${data.notes.length} записей. Будет добавлено новых: ${added}, обновлено: ${updated}. Текущие записи останутся.`, { ok: 'Восстановить' }))) return;
+    const cnt = data.notes.length;
+    if (!(await L.confirm(`В копии ${cnt} ${L.plural(cnt, ['запись', 'записи', 'записей'])}. Будет добавлено новых: ${added}, обновлено: ${updated}. Текущие записи останутся.`, { ok: 'Восстановить' }))) return;
     L.state.notes = Array.from(byId.values());
     const days = (data.stats && data.stats.days) || {};
     Object.keys(days).forEach((k) => {
       const cur = L.state.stats.days[k] || (L.state.stats.days[k] = {});
       Object.keys(days[k] || {}).forEach((f) => { cur[f] = Math.max(cur[f] || 0, Number(days[k][f]) || 0); });
     });
-    if (data.chats) L.LEARN.forEach((l) => { if (!L.state.chats[l].length && Array.isArray(data.chats[l])) L.state.chats[l] = data.chats[l]; });
+    // чаты: новый формат (threads) и старый (chats по языкам) — объединяем с текущими, ничего не теряя
+    L.setThreads(L.mergeThreads([L.state.threads, data.threads, L.legacyThreads(data.chats, data.chatCleared)], L.state.threadsDeleted));
     L.saveNotes();
     L.saveStats();
     L.saveChats();
@@ -3177,7 +3459,7 @@
   }
   async function wipe() {
     const cloud = L.sync.enabled() ? ' Копия в GitHub останется: если снова подключишь синхронизацию, записи вернутся.' : '';
-    if (!(await L.confirm(`Удалить все данные Lingua в этом браузере? Пропадут ${L.state.notes.length} записей, карточки, чаты и ключи.${cloud}`, { ok: 'Удалить', danger: true }))) return;
+    if (!(await L.confirm(`Удалить все данные MERCY в этом браузере? Пропадут ${L.state.notes.length} записей, карточки, чаты и ключи.${cloud}`, { ok: 'Удалить', danger: true }))) return;
     if (!(await L.confirm('Точно? Отменить будет нельзя. Если есть сомнения — сначала скачай резервную копию.', { ok: 'Да, удалить всё', danger: true, title: 'Последнее предупреждение' }))) return;
     Object.keys(localStorage).filter((k) => k.startsWith(L.PREFIX)).forEach((k) => localStorage.removeItem(k));
     location.hash = '#home';
@@ -3243,8 +3525,139 @@
   L.views.settings = { mount, show };
 })();
 
+/* ===== js/wisdom.js ===== */
+/* MERCY · Мудрость дня: цитата на английском + перевод на русский.
+   Только настоящие цитаты с точным источником. Английский текст — дословно из перевода, указанного в tr
+   (сверено 01.12.2026 по Wikiquote, Wikisource, MIT Classics). Перевод на русский — наш, с английского.
+   Многоточие в начале или конце значит, что цитата взята из середины фразы. */
+(function () {
+  'use strict';
+  const L = window.L;
+
+  const MA = ['Marcus Aurelius', 'Марк Аврелий'];
+  const SE = ['Seneca', 'Сенека'];
+  const EP = ['Epictetus', 'Эпиктет'];
+  const LONG = 'George Long';
+  const GUM = 'Richard M. Gummere';
+
+  // [англ. текст, перевод, [автор, автор по-русски], источник, переводчик на английский]
+  const Q = [
+    ['No longer talk at all about the kind of man that a good man ought to be, but be such.', 'Хватит рассуждать о том, каким должен быть хороший человек, — будь им.', MA, 'Meditations 10.16', LONG],
+    ['While we are postponing, life speeds by.', 'Пока мы откладываем, жизнь проносится мимо.', SE, 'Letters to Lucilius 1.3', GUM],
+    ['First say to yourself what you would be; and then do what you have to do.', 'Сначала скажи себе, кем ты хочешь быть, а затем делай то, что должен.', EP, 'Discourses 3.23', ''],
+    ['…we become just by doing just acts, temperate by doing temperate acts, brave by doing brave acts.', '…мы становимся справедливыми, совершая справедливые поступки, сдержанными — сдержанные, храбрыми — храбрые.', ['Aristotle', 'Аристотель'], 'Nicomachean Ethics II.1', 'W. D. Ross'],
+    ['We suffer more often in imagination than in reality.', 'Мы чаще страдаем в воображении, чем на самом деле.', SE, 'Letters to Lucilius 13.4', GUM],
+    ['A journey of a thousand li starts with a single step.', 'Путь в тысячу ли начинается с одного шага.', ['Laozi', 'Лао-цзы'], 'Tao Te Ching, ch. 64', ''],
+    ['In the morning when thou risest unwillingly, let this thought be present — I am rising to the work of a human being.', 'Утром, когда встаёшь неохотно, держи в голове мысль: я встаю, чтобы делать работу человека.', MA, 'Meditations 5.1', LONG],
+    ['Every habit and faculty is confirmed and strengthened by the corresponding actions, that of walking by walking, that of running by running.', 'Всякая привычка и способность укрепляется соответствующими действиями: умение ходить — ходьбой, умение бегать — бегом.', EP, 'Discourses 2.18', ''],
+    ['Well done is better than well said.', 'Хорошо сделанное лучше хорошо сказанного.', ['Benjamin Franklin', 'Бенджамин Франклин'], "Poor Richard's Almanack, 1737", ''],
+    ['When a man does not know what harbour he is making for, no wind is the right wind.', 'Когда человек не знает, к какой гавани держит путь, ни один ветер не будет попутным.', SE, 'Letters to Lucilius 71.3', GUM],
+    ['Such as are thy habitual thoughts, such also will be the character of thy mind; for the soul is dyed by the thoughts.', 'Каковы твои привычные мысли, таким будет и твой ум: душа окрашивается мыслями.', MA, 'Meditations 5.16', LONG],
+    ['He who has begun has half done. Dare to be wise; begin!', 'Начал — значит, полдела сделано. Решись быть мудрым — начни!', ['Horace', 'Гораций'], 'Epistles I.2.40–41', ''],
+    ['For it is impossible for anyone to begin to learn that which he thinks he already knows.', 'Невозможно начать учиться тому, что, как тебе кажется, ты уже знаешь.', EP, 'Discourses 2.17', ''],
+    ['It is not the man who has too little, but the man who craves more, that is poor.', 'Беден не тот, у кого мало, а тот, кто хочет больше.', SE, 'Letters to Lucilius 2.6', GUM],
+    ['…that which is an obstacle on the road helps us on this road.', '…то, что мешает на пути, помогает нам идти по этому пути.', MA, 'Meditations 5.20', LONG],
+    ['What does not kill me, makes me stronger.', 'Что меня не убивает, делает меня сильнее.', ['Friedrich Nietzsche', 'Фридрих Ницше'], 'Twilight of the Idols, Maxims and Arrows 8', ''],
+    ['No thing great is created suddenly, any more than a bunch of grapes or a fig.', 'Ничто великое не создаётся сразу — как и виноградная гроздь или смоква.', EP, 'Discourses 1.15', ''],
+    ['Associate with those who will make a better man of you.', 'Держись тех, кто сделает тебя лучше.', SE, 'Letters to Lucilius 7.8', GUM],
+    ['To have faults and not to reform them, — this, indeed, should be pronounced having faults.', 'Иметь недостатки и не исправлять их — вот что по-настоящему значит иметь недостатки.', ['Confucius', 'Конфуций'], 'Analects 15.29', 'James Legge'],
+    ['Look within. Within is the fountain of good, and it will ever bubble up, if thou wilt ever dig.', 'Смотри внутрь. Внутри — источник добра, и он будет бить всегда, если ты всегда будешь копать.', MA, 'Meditations 7.59', LONG],
+    ['Drops of water hollow out a stone.', 'Капля камень точит.', ['Ovid', 'Овидий'], 'Epistulae ex Ponto IV.10.5', 'A. L. Wheeler'],
+    ['…begin at once to live, and count each separate day as a separate life.', '…начни жить прямо сейчас и считай каждый день отдельной жизнью.', SE, 'Letters to Lucilius 101.10', GUM],
+    ['If you would be a good reader, read; if a writer, write.', 'Хочешь хорошо читать — читай; хочешь писать — пиши.', EP, 'Discourses 2.18', ''],
+    ['The credit belongs to the man who is actually in the arena, whose face is marred by dust and sweat and blood…', 'Честь принадлежит тому, кто действительно стоит на арене, чьё лицо покрыто пылью, потом и кровью…', ['Theodore Roosevelt', 'Теодор Рузвельт'], 'Speech “Citizenship in a Republic”, Paris, 1910', ''],
+    ['If thou art pained by any external thing, it is not this thing that disturbs thee, but thy own judgement about it.', 'Если тебя мучает что-то внешнее, то тревожит тебя не сама вещь, а твоё суждение о ней.', MA, 'Meditations 8.47', LONG],
+    ['Wisdom comes haphazard to no man.', 'Мудрость ни к кому не приходит случайно.', SE, 'Letters to Lucilius 76.6', GUM],
+    ['Men are disturbed, not by things, but by the principles and notions which they form concerning things.', 'Людей тревожат не сами вещи, а их представления и мнения о вещах.', EP, 'Enchiridion 5', 'Elizabeth Carter'],
+    ["Lose no Time. Be always employ'd in something useful.", 'Не теряй времени. Всегда будь занят чем-то полезным.', ['Benjamin Franklin', 'Бенджамин Франклин'], 'Autobiography, the virtue of Industry', ''],
+    ['If it is not right, do not do it: if it is not true, do not say it.', 'Если это неправильно — не делай. Если это неправда — не говори.', MA, 'Meditations 12.17', LONG],
+    ['It is not that we have a short space of time, but that we waste much of it.', 'Дело не в том, что у нас мало времени, а в том, что мы много его теряем.', SE, 'On the Shortness of Life 1', 'John W. Basore'],
+    ['For one swallow does not make a summer, nor does one day…', 'Одна ласточка не делает лета, как и один день…', ['Aristotle', 'Аристотель'], 'Nicomachean Ethics I.7', 'W. D. Ross'],
+    ['The best way of avenging thyself is not to become like the wrong doer.', 'Лучший способ отомстить — не становиться похожим на обидчика.', MA, 'Meditations 6.6', LONG],
+    ['…the life which is unexamined is not worth living…', '…жизнь без исследования себя не стоит того, чтобы жить…', ['Socrates', 'Сократ'], 'Plato, Apology 38a', 'Benjamin Jowett'],
+    ['Some things are in our control and others not.', 'Одно в нашей власти, другое — нет.', EP, 'Enchiridion 1', ''],
+    ['It is with life as it is with a play, — it matters not how long the action is spun out, but how good the acting is.', 'С жизнью как с пьесой: важно не то, как долго тянется действие, а то, как хорошо играют.', SE, 'Letters to Lucilius 77.20', GUM],
+    ['…very little indeed is necessary for living a happy life.', '…для счастливой жизни нужно совсем немного.', MA, 'Meditations 7.67', LONG],
+    ['The great thing, then, in all education, is to make our nervous system our ally instead of our enemy.', 'Главное во всяком воспитании — сделать нервную систему своим союзником, а не врагом.', ['William James', 'Уильям Джеймс'], 'The Principles of Psychology, ch. 4 “Habit”, 1890', ''],
+    ['…men learn while they teach.', '…люди учатся, когда учат других.', SE, 'Letters to Lucilius 7.8', GUM],
+    ['When you know a thing, to hold that you know it; and when you do not know a thing, to allow that you do not know it; — this is knowledge.', 'Знаешь — считай, что знаешь; не знаешь — признай, что не знаешь. Это и есть знание.', ['Confucius', 'Конфуций'], 'Analects 2.17', 'James Legge'],
+    ['The universe is transformation: life is opinion.', 'Мир — это изменение, жизнь — это мнение.', MA, 'Meditations 4.3', LONG],
+    ['The point is, not how long you live, but how nobly you live.', 'Важно не то, как долго ты живёшь, а то, как достойно.', SE, 'Letters to Lucilius 101.15', GUM],
+    ["Seize the present, trust tomorrow e'en as little as you may.", 'Лови нынешний день и как можно меньше верь завтрашнему.', ['Horace', 'Гораций'], 'Odes I.11', 'John Conington'],
+    ['You will find rest from vain fancies if you perform every act in life as though it were your last.', 'Ты избавишься от пустых мыслей, если будешь делать каждое дело так, будто оно последнее в жизни.', MA, 'Meditations 2.5', ''],
+    ['How many things are superfluous we fail to realize until they begin to be wanting…', 'Сколько у нас лишнего, мы понимаем, только когда этого начинает не хватать…', SE, 'Letters to Lucilius 123.6', GUM],
+    ['…every man loves himself more than all the rest of men, but yet sets less value on his own opinion of himself than on the opinion of others.', '…каждый любит себя больше всех остальных, но своё мнение о себе ценит меньше, чем мнение других.', MA, 'Meditations 12.4', LONG],
+    ['Everywhere means nowhere.', 'Кто везде — тот нигде.', SE, 'Letters to Lucilius 2.2', GUM],
+    ['…hold every hour in your grasp.', '…держи в руках каждый час.', SE, 'Letters to Lucilius 1.2', GUM],
+  ];
+  L.QUOTES = Q.map(([en, ru, by, src, tr]) => ({ en, ru, by: by[0], byRu: by[1], src, tr }));
+
+  /* ---------- Какая цитата сегодня: меняется раз в день, «Следующая» листает дальше ---------- */
+  const dayNum = () => { const [y, m, d] = L.today().split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / 864e5); };
+  function idx() {
+    const st = L.load('quote', {}) || {};
+    const off = st.day === L.today() ? Number(st.off) || 0 : 0;
+    return ((dayNum() * 7 + off) % L.QUOTES.length + L.QUOTES.length) % L.QUOTES.length; // ×7 — чтобы соседние дни не шли подряд по списку
+  }
+  function step(n) {
+    const st = L.load('quote', {}) || {};
+    const off = (st.day === L.today() ? Number(st.off) || 0 : 0) + n;
+    L.store('quote', { day: L.today(), off });
+    refresh();
+  }
+
+  function html(compact) {
+    const i = idx();
+    const q = L.QUOTES[i];
+    return `<div class="card wisdom-card ${compact ? 'compact' : ''}">
+      <div class="wisdom-top"><span class="wisdom-label">${L.icon('quote', 16)}Мудрость дня</span><span class="hint">${i + 1} / ${L.QUOTES.length}</span></div>
+      <blockquote class="wisdom-en" lang="en">${L.esc(q.en)}</blockquote>
+      <p class="wisdom-ru">${L.esc(q.ru)}</p>
+      <div class="wisdom-by"><b>${L.esc(q.by)}</b> <span class="hint">· ${L.esc(q.byRu)}</span>
+        <div class="wisdom-src">${L.esc(q.src)}${q.tr ? ` · пер. на англ.: ${L.esc(q.tr)}` : ''}</div></div>
+      <div class="wisdom-acts">
+        <button type="button" class="icon-btn" data-wq="say" title="Послушать по-английски" aria-label="Послушать по-английски">${L.icon('speaker', 17)}</button>
+        <button type="button" class="icon-btn" data-wq="save" title="Сохранить в блокнот" aria-label="Сохранить в блокнот">${L.icon('star', 17)}</button>
+        <span class="grow"></span>
+        <button type="button" class="btn sm" data-wq="next">Следующая${L.icon('next', 15)}</button>
+      </div>
+    </div>`;
+  }
+  // Перерисовывает все места с цитатой: колонку справа и блок на главной
+  function refresh() {
+    L.$$('[data-wisdom]').forEach((box) => { box.innerHTML = html(box.dataset.wisdom === 'compact'); });
+  }
+
+  function onClick(e) {
+    const b = e.target.closest('[data-wq]');
+    if (!b) return;
+    const q = L.QUOTES[idx()];
+    const clean = (s) => s.replace(/^…\s*/, '').replace(/\s*…$/, '');
+    if (b.dataset.wq === 'next') step(1);
+    else if (b.dataset.wq === 'say') L.speech.speak(clean(q.en), 'en', { btn: b });
+    else if (b.dataset.wq === 'save') {
+      L.editNote(null, {
+        title: 'Сохранить цитату в блокнот',
+        src: 'quote',
+        draft: { t: { en: clean(q.en), ru: clean(q.ru) }, note: `${q.by} — ${q.src}`, tags: ['цитата'] },
+      });
+    }
+  }
+
+  L.wisdom = {
+    refresh,
+    init() {
+      document.addEventListener('click', onClick);
+      refresh();
+      // в полночь (или когда вернулись к открытому приложению на следующий день) — новая цитата
+      let day = L.today();
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && day !== L.today()) { day = L.today(); refresh(); } });
+    },
+  };
+})();
+
 /* ===== js/main.js ===== */
-/* Lingua · запуск: навигация по разделам, тема, значки в меню */
+/* MERCY (бывшая Lingua) · запуск: навигация по разделам, тема, значки в меню */
 (function () {
   'use strict';
   const L = window.L;
@@ -3301,6 +3714,7 @@
     L.on('stats', L.updateNav);
     L.on('sync', L.updateNav);
     L.sync.init();
+    L.wisdom.init();
 
     // Кнопки «озвучить» у записей в любом разделе
     document.addEventListener('click', (e) => {
@@ -3323,6 +3737,14 @@
 
     window.addEventListener('hashchange', route);
     route();
+
+    // Версия из файла (не сайт) один раз сама скачивает копию записей — чтобы перенести их на сайт
+    if (L.isFileCopy() && L.state.notes.length && !L.load('transferExported', false)) {
+      setTimeout(() => {
+        L.exportBackup();
+        L.store('transferExported', true);
+      }, 800);
+    }
   }
 
   init();

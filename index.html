@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Lingua — DE · EN · PL</title>
-  <meta name="description" content="Личный языковой центр: переводчик, блокнот, карточки и репетитор в одном месте.">
+  <title>MERCY — DE · EN · PL</title>
+  <meta name="description" content="MERCY — личный языковой центр: переводчик, блокнот, карточки и репетитор в одном месте.">
   <meta name="theme-color" content="#0e1016">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Lingua">
+  <meta name="apple-mobile-web-app-title" content="MERCY">
   <meta name="format-detection" content="telephone=no">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=20261130-121931">
+  <link rel="stylesheet" href="styles.css?v=20261201-105517">
   <script>
     // Тема до отрисовки, чтобы экран не мигал
     (function () {
@@ -29,9 +29,9 @@
 <body>
   <div class="app">
     <nav class="nav" id="nav" aria-label="Разделы">
-      <a class="brand" href="#home" aria-label="Lingua — на главную">
-        <img src="icon.svg" alt="" width="30" height="30">
-        <span>Lingua</span>
+      <a class="brand" href="#home" aria-label="MERCY — на главную">
+        <img src="icon.svg" alt="" width="34" height="34">
+        <span class="brand-name">MERCY</span>
       </a>
       <a class="nav-link" href="#home" data-view="home"><span class="nav-ico" data-icon="home"></span><span class="nav-label">Главная</span></a>
       <a class="nav-link" href="#translate" data-view="translate"><span class="nav-ico" data-icon="translate"></span><span class="nav-label">Перевод</span></a>
@@ -50,13 +50,15 @@
       <section class="view" id="view-tutor" hidden></section>
       <section class="view" id="view-settings" hidden></section>
     </main>
+
+    <aside class="wisdom" aria-label="Мудрость дня"><div class="wisdom-sticky" data-wisdom="full"></div></aside>
   </div>
 
   <div class="toasts" id="toasts" aria-live="polite"></div>
   <div id="modalRoot"></div>
 
-  <noscript><p style="padding:24px">Для работы Lingua нужно включить JavaScript.</p></noscript>
+  <noscript><p style="padding:24px">Для работы MERCY нужно включить JavaScript.</p></noscript>
 
-  <script src="app.js?v=20261130-121931"></script>
+  <script src="app.js?v=20261201-105517"></script>
 </body>
 </html>

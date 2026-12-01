@@ -1,7 +1,7 @@
 {
-  "name": "Lingua — DE · EN · PL",
-  "short_name": "Lingua",
-  "description": "Переводчик, блокнот, карточки и репетитор в одном месте.",
+  "name": "MERCY — DE · EN · PL",
+  "short_name": "MERCY",
+  "description": "MERCY — переводчик, блокнот, карточки и репетитор в одном месте.",
   "lang": "ru",
   "start_url": "./index.html#home",
   "scope": "./",
