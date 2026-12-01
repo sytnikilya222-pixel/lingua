@@ -1,4 +1,4 @@
-/* Lingua 20261201-112239 — собранный файл. Не редактируй: исходники лежат в папке js/ */
+/* Lingua 20261201-113727 — собранный файл. Не редактируй: исходники лежат в папке js/ */
 
 /* ===== js/core.js ===== */
 /* Lingua · core — состояние, хранилище, утилиты и общие элементы интерфейса */
@@ -231,7 +231,8 @@
   L.canonText = (x) => ({
     id: String(x.id),
     title: String(x.title || '').trim(),
-    body: String(x.body || ''),
+    body: String(x.body || ''), // текст без оформления: поиск, превью, озвучка
+    html: String(x.html || ''), // с оформлением (шрифт, цвет, маркер); пусто — значит только body
     cat: L.TEXT_CATS[x.cat] ? x.cat : 'other',
     date: /^\d{4}-\d{2}-\d{2}$/.test(String(x.date || '')) ? String(x.date) : '',
     pinned: !!x.pinned,
@@ -605,6 +606,14 @@
     pin: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
     eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
     calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
+    font: '<path d="m4 20 6-16 6 16"/><path d="M6.3 14h7.4"/><path d="M17 20h4"/><path d="M19 12v8"/>',
+    size: '<path d="M4 7V5h10v2"/><path d="M9 5v14"/><path d="M7 19h4"/><path d="M14 13v-1h7v1"/><path d="M17.5 12v7"/><path d="M16 19h3"/>',
+    caret: '<path d="m7 10 5 5 5-5"/>',
+    marker: '<path d="m15.5 4.5 4 4L11 17H7v-4z"/><path d="m13.5 6.5 4 4"/><path d="M4 21h9"/>',
+    list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+    eraser: '<path d="m7 21-4-4L14 6l7 7-8 8z"/><path d="M7 21h14"/><path d="m9.5 10.5 7 7"/>',
     quote: '<path d="M10 7H6.5A2.5 2.5 0 0 0 4 9.5V13h5v-3H7"/><path d="M20 7h-3.5A2.5 2.5 0 0 0 14 9.5V13h5v-3h-2"/><path d="M9 13c0 2.5-1.2 4-4 4.5"/><path d="M19 13c0 2.5-1.2 4-4 4.5"/>',
   };
   L.icon = (name, size = 18) =>
@@ -1541,7 +1550,8 @@
     (Array.isArray(b.texts) ? b.texts : []).concat(Array.isArray(a.texts) ? a.texts : []).forEach((x) => {
       if (!x || !x.id) return;
       const ex = byText.get(x.id);
-      if (!ex || ts(x) > ts(ex)) byText.set(x.id, x);
+      // при равенстве не теряем оформление, если вторая копия пришла от старой версии без него
+      if (!ex || ts(x) > ts(ex) || (ts(x) === ts(ex) && x.html && !ex.html)) byText.set(x.id, x);
     });
     const texts = [...byText.values()]
       .filter((x) => !(textsDeleted[x.id] && textsDeleted[x.id] >= ts(x)))
@@ -3240,6 +3250,326 @@
   L.views.tutor = { mount, show };
 })();
 
+/* ===== js/richtext.js ===== */
+/* MERCY · оформление текста для «Текстов»: шрифт, размер, жирный/курсив, цвет и маркер.
+   Редактор — contenteditable + document.execCommand (работает в Edge, Chrome и Safari на iPhone).
+   Храним «чистый» HTML: только p, br, b, i, u, s, span, ul, ol, li и разрешённые стили.
+   Цвета и шрифты записываются как переменные (var(--tc-red) и т. п.) — поэтому они хорошо видны и в тёмной, и в светлой теме. */
+(function () {
+  'use strict';
+  const L = window.L;
+  const R = (L.rich = {});
+
+  // Цвета текста и маркеры: ключ → цвет, которым красит браузер (потом заменяется на var(--…))
+  R.COLORS = { red: '#ef4444', orange: '#f97316', yellow: '#eab308', green: '#22c55e', blue: '#3b82f6', purple: '#a855f7', pink: '#ec4899', gray: '#94a3b8' };
+  R.COLOR_NAMES = { red: 'Красный', orange: 'Оранжевый', yellow: 'Жёлтый', green: 'Зелёный', blue: 'Синий', purple: 'Фиолетовый', pink: 'Розовый', gray: 'Серый' };
+  R.MARKS = { yellow: '#fde047', green: '#86efac', pink: '#f9a8d4', blue: '#93c5fd', orange: '#fdba74', purple: '#c4b5fd' };
+  R.FONTS = {
+    sans: { name: 'Обычный', family: 'Segoe UI' },
+    serif: { name: 'С засечками', family: 'Georgia' },
+    mono: { name: 'Печатная машинка', family: 'Consolas' },
+    hand: { name: 'Рукописный', family: 'Segoe Print' },
+    poster: { name: 'Плакатный', family: 'Impact' },
+  };
+  R.SIZES = { s: { name: 'Мелкий', n: 2 }, m: { name: 'Обычный', n: 3 }, l: { name: 'Крупный', n: 5 }, xl: { name: 'Огромный', n: 6 } };
+  const RESET_COLOR = '#010203'; // «обычный цвет» — особый цвет-метка, превращается в var(--text)
+  const RESET_MARK = '#010204'; // «без маркера» — превращается в «нет фона»
+
+  // Шрифты, которые могут прийти из браузера: первое имя семейства → наш ключ
+  const FONT_ALIASES = {
+    'segoe ui': 'sans', 'system-ui': 'sans', 'arial': 'sans', 'helvetica': 'sans', 'sans-serif': 'sans', inherit: 'sans',
+    georgia: 'serif', 'times new roman': 'serif', times: 'serif', serif: 'serif',
+    consolas: 'mono', menlo: 'mono', 'courier new': 'mono', courier: 'mono', monospace: 'mono',
+    'segoe print': 'hand', 'bradley hand': 'hand', 'comic sans ms': 'hand', cursive: 'hand',
+    impact: 'poster', 'arial black': 'poster', 'avenir next condensed': 'poster',
+  };
+  const SIZE_KEYWORDS = { 'x-small': '0.8em', small: '0.85em', large: '1.2em', 'x-large': '1.4em', 'xx-large': '1.7em', 'xxx-large': '2em', '-webkit-xxx-large': '2em' };
+  const SIZE_ATTR = { 1: '0.8em', 2: '0.85em', 4: '1.2em', 5: '1.4em', 6: '1.7em', 7: '2em' };
+  const SIZE_OK = ['0.8em', '0.85em', '1.2em', '1.4em', '1.7em', '2em'];
+
+  // Любая запись цвета → «rgb(r, g, b)», как его пишет браузер
+  const probe = document.createElement('span');
+  const rgb = (c) => { probe.style.color = ''; probe.style.color = c; return probe.style.color; };
+  const COLOR_BY_RGB = {}, MARK_BY_RGB = {};
+  Object.keys(R.COLORS).forEach((k) => { COLOR_BY_RGB[rgb(R.COLORS[k])] = k; });
+  Object.keys(R.MARKS).forEach((k) => { MARK_BY_RGB[rgb(R.MARKS[k])] = k; });
+  const RESET_COLOR_RGB = rgb(RESET_COLOR), RESET_MARK_RGB = rgb(RESET_MARK);
+
+  /* ---------- Разрешённые стили ---------- */
+  function cleanStyle(s) {
+    const out = [];
+    const c = s.color;
+    if (c) {
+      const k = COLOR_BY_RGB[c] || (/^var\(--tc-(\w+)\)$/.exec(c) || [])[1];
+      if (k && R.COLORS[k]) out.push(`color: var(--tc-${k})`);
+      else if (c === RESET_COLOR_RGB || c === 'var(--text)') out.push('color: var(--text)');
+    }
+    const bg = s.backgroundColor;
+    if (bg) {
+      const k = MARK_BY_RGB[bg] || (/^var\(--hl-(\w+)\)$/.exec(bg) || [])[1];
+      if (k && R.MARKS[k]) out.push(`background-color: var(--hl-${k})`);
+    }
+    const ff = s.fontFamily;
+    if (ff) {
+      const v = (/^var\(--tf-(\w+)\)$/.exec(ff) || [])[1] || FONT_ALIASES[ff.split(',')[0].replace(/["']/g, '').trim().toLowerCase()];
+      if (v && v !== 'sans' && R.FONTS[v]) out.push(`font-family: var(--tf-${v})`);
+      else if (v === 'sans') out.push('font-family: var(--font)');
+    }
+    const fs = s.fontSize;
+    if (fs) {
+      const v = SIZE_KEYWORDS[fs] || (SIZE_OK.includes(fs) ? fs : '');
+      if (v) out.push(`font-size: ${v}`);
+      else if (fs === 'medium' || fs === '1em') out.push('font-size: 1em');
+    }
+    const fw = s.fontWeight;
+    if (/^(bold|bolder|[6-9]00)$/.test(fw)) out.push('font-weight: 700');
+    else if (/^(normal|400)$/.test(fw)) out.push('font-weight: 400');
+    if (s.fontStyle === 'italic') out.push('font-style: italic');
+    else if (s.fontStyle === 'normal') out.push('font-style: normal');
+    const td = `${s.textDecorationLine || ''} ${s.textDecoration || ''}`;
+    const deco = ['underline', 'line-through'].filter((p) => td.includes(p));
+    if (deco.length) out.push('text-decoration-line: ' + deco.join(' '));
+    else if (/\bnone\b/.test(td)) out.push('text-decoration-line: none');
+    return out.join('; ');
+  }
+  // <font color face size> → те же стили
+  function fontTagStyle(el) {
+    const tmp = document.createElement('span');
+    tmp.setAttribute('style', el.getAttribute('style') || '');
+    if (el.getAttribute('color')) tmp.style.color = el.getAttribute('color');
+    if (el.getAttribute('face')) tmp.style.fontFamily = el.getAttribute('face');
+    const sz = SIZE_ATTR[el.getAttribute('size')];
+    if (sz) tmp.style.fontSize = sz;
+    else if (el.getAttribute('size') === '3') tmp.style.fontSize = '1em';
+    return tmp.style;
+  }
+
+  // Прямо в редакторе: только меняем атрибуты style, разметку не трогаем — выделение не сбивается
+  R.normalize = function (root) {
+    root.querySelectorAll('[style], font').forEach((el) => {
+      const st = cleanStyle(el.tagName === 'FONT' ? fontTagStyle(el) : el.style);
+      ['color', 'face', 'size'].forEach((a) => el.removeAttribute(a));
+      if (st) el.setAttribute('style', st);
+      else el.removeAttribute('style');
+    });
+  };
+
+  /* ---------- Чистка HTML перед сохранением и показом ---------- */
+  const TAGS = { p: 'p', div: 'p', h1: 'p', h2: 'p', h3: 'p', h4: 'p', h5: 'p', h6: 'p', blockquote: 'p', br: 'br', b: 'b', strong: 'b', i: 'i', em: 'i', u: 'u', s: 's', strike: 's', del: 's', span: 'span', font: 'span', mark: 'span', ul: 'ul', ol: 'ol', li: 'li' };
+  const DROP = new Set(['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'template', 'noscript', 'head', 'title', 'meta', 'link', 'img', 'video', 'audio', 'canvas', 'input', 'textarea', 'select', 'button', 'form']);
+  const BLOCK = new Set(['p', 'ul', 'ol']);
+  R.sanitize = function (html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = String(html || '');
+    const out = document.createElement('div');
+    const walk = (src, dst) => {
+      Array.from(src.childNodes).forEach((n) => {
+        if (n.nodeType === 3) { dst.appendChild(document.createTextNode(n.nodeValue)); return; }
+        if (n.nodeType !== 1) return;
+        const tag = n.tagName.toLowerCase();
+        if (DROP.has(tag)) return;
+        let name = TAGS[tag];
+        if (!name) { walk(n, dst); return; } // неизвестный тег — оставляем только его содержимое
+        if (name === 'br') { dst.appendChild(document.createElement('br')); return; }
+        if (name === 'p' && dst !== out && dst.tagName !== 'LI') name = 'span'; // абзац внутри строки не нужен
+        const el = document.createElement(name);
+        const st = cleanStyle(tag === 'font' ? fontTagStyle(n) : n.style);
+        if (st) el.setAttribute('style', st);
+        walk(n, el);
+        if (name === 'span' && !st) { while (el.firstChild) dst.appendChild(el.firstChild); return; }
+        if (tag === 'mark' && !st) el.setAttribute('style', 'background-color: var(--hl-yellow)');
+        dst.appendChild(el);
+      });
+    };
+    walk(tpl.content, out);
+    // всё, что лежит не в абзаце, собираем в абзацы; пустой абзац — пустая строка
+    const top = document.createElement('div');
+    let run = null;
+    Array.from(out.childNodes).forEach((n) => {
+      const tag = n.nodeType === 1 ? n.tagName.toLowerCase() : '';
+      if (BLOCK.has(tag)) { run = null; top.appendChild(n); return; }
+      if (tag === 'li') { const ul = document.createElement('ul'); ul.appendChild(n); top.appendChild(ul); run = null; return; }
+      if (tag === 'br' && run) { run = null; return; } // перенос между «голыми» строками
+      if (!run) { run = document.createElement('p'); top.appendChild(run); }
+      if (tag !== 'br') run.appendChild(n);
+    });
+    top.querySelectorAll('p').forEach((p) => { if (!p.textContent.trim() && !p.querySelector('br')) p.innerHTML = '<br>'; });
+    return top.innerHTML;
+  };
+
+  /* ---------- Текст без оформления (для поиска, превью, озвучки, старых версий) ---------- */
+  const textOf = (node) => {
+    let s = '';
+    node.childNodes.forEach((n) => {
+      if (n.nodeType === 3) s += n.nodeValue;
+      else if (n.nodeType === 1) s += n.tagName === 'BR' ? '\n' : textOf(n);
+    });
+    return s;
+  };
+  R.plain = function (html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = String(html || '');
+    const lines = [];
+    tpl.content.childNodes.forEach((n) => {
+      if (n.nodeType === 3) { if (n.nodeValue.trim()) lines.push(n.nodeValue.trim()); return; }
+      if (n.nodeType !== 1) return;
+      if (n.tagName === 'UL' || n.tagName === 'OL') n.querySelectorAll('li').forEach((li, i) => lines.push((n.tagName === 'OL' ? i + 1 + '. ' : '• ') + textOf(li).trim()));
+      else lines.push(textOf(n).replace(/\n$/, '').replace(/^\n+$/, ''));
+    });
+    return lines.join('\n').replace(/\s+$/, '');
+  };
+  R.fromPlain = (s) => String(s || '').replace(/\r/g, '').split('\n').map((l) => (l.trim() ? `<p>${L.esc(l)}</p>` : '<p><br></p>')).join('') || '<p><br></p>';
+
+  // Куски для «Проверь себя» и чтения вслух: абзацы разделяет пустая строка (как раньше)
+  R.chunks = function (html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = String(html || '');
+    const groups = [];
+    let cur = [];
+    tpl.content.childNodes.forEach((n) => {
+      const empty = !(n.textContent || '').trim();
+      if (empty) { if (cur.length) { groups.push(cur); cur = []; } }
+      else cur.push(n);
+    });
+    if (cur.length) groups.push(cur);
+    const list = groups.length === 1 && groups[0].length > 3 ? groups[0].map((n) => [n]) : groups;
+    return list.map((g) => ({
+      html: g.map((n) => (n.nodeType === 1 ? n.outerHTML : `<p>${L.esc(n.nodeValue)}</p>`)).join(''),
+      text: g.map((n) => (n.nodeType === 1 && (n.tagName === 'UL' || n.tagName === 'OL') ? Array.from(n.querySelectorAll('li')).map((li) => li.textContent).join('\n') : n.textContent)).join('\n'),
+    }));
+  };
+
+  /* ---------- Панель инструментов ---------- */
+  const last = Object.assign({ color: 'red', mark: 'yellow' }, L.load('rtLast', {}));
+  R.toolbarHTML = () => `
+    <div class="rt-bar" role="toolbar" aria-label="Оформление текста">
+      <div class="rt-group">
+        <button type="button" class="rt-btn rt-split" data-rt="color" title="Цвет текста" aria-label="Цвет текста"><span class="rt-a">A<i id="rtColorBar" style="background:var(--tc-${last.color})"></i></span></button>
+        <button type="button" class="rt-btn rt-caret" data-menu="color" title="Выбрать цвет текста" aria-label="Выбрать цвет текста">${L.icon('caret', 13)}</button>
+        <button type="button" class="rt-btn rt-split" data-rt="mark" title="Маркер" aria-label="Маркер"><span class="rt-marker">${L.icon('marker', 17)}<i id="rtMarkBar" style="background:var(--hl-${last.mark})"></i></span></button>
+        <button type="button" class="rt-btn rt-caret" data-menu="mark" title="Выбрать цвет маркера" aria-label="Выбрать цвет маркера">${L.icon('caret', 13)}</button>
+      </div>
+      <div class="rt-group">
+        <button type="button" class="rt-btn rt-drop" data-menu="font" title="Шрифт">${L.icon('font', 17)}<span class="rt-lbl">Шрифт</span>${L.icon('caret', 13)}</button>
+        <button type="button" class="rt-btn rt-drop" data-menu="size" title="Размер">${L.icon('size', 17)}<span class="rt-lbl">Размер</span>${L.icon('caret', 13)}</button>
+      </div>
+      <div class="rt-group">
+        <button type="button" class="rt-btn" data-rt="bold" title="Жирный (Ctrl+B)" aria-label="Жирный"><b>Ж</b></button>
+        <button type="button" class="rt-btn" data-rt="italic" title="Курсив (Ctrl+I)" aria-label="Курсив"><i style="font-family:Georgia,serif">К</i></button>
+        <button type="button" class="rt-btn" data-rt="underline" title="Подчеркнуть (Ctrl+U)" aria-label="Подчеркнуть"><u>Ч</u></button>
+        <button type="button" class="rt-btn" data-rt="strikeThrough" title="Зачеркнуть" aria-label="Зачеркнуть"><s>З</s></button>
+      </div>
+      <div class="rt-group">
+        <button type="button" class="rt-btn" data-rt="insertUnorderedList" title="Список" aria-label="Список">${L.icon('list', 17)}</button>
+        <button type="button" class="rt-btn" data-rt="clear" title="Убрать оформление у выделенного" aria-label="Убрать оформление">${L.icon('eraser', 17)}</button>
+      </div>
+      <div class="rt-group">
+        <button type="button" class="rt-btn" data-rt="undo" title="Отменить (Ctrl+Z)" aria-label="Отменить">${L.icon('undo', 17)}</button>
+        <button type="button" class="rt-btn" data-rt="redo" title="Вернуть (Ctrl+Y)" aria-label="Вернуть">${L.icon('redo', 17)}</button>
+      </div>
+    </div>
+    <div class="rt-menu card" hidden></div>`;
+
+  function menuHTML(kind) {
+    if (kind === 'font') return `<div class="rt-menu-title">Шрифт</div>` + Object.keys(R.FONTS).map((k) => `<button type="button" class="rt-item" data-font="${k}" style="font-family:${k === 'sans' ? 'var(--font)' : `var(--tf-${k})`}">${R.FONTS[k].name}</button>`).join('');
+    if (kind === 'size') return `<div class="rt-menu-title">Размер</div>` + Object.keys(R.SIZES).map((k) => `<button type="button" class="rt-item" data-size="${k}" style="font-size:${{ s: '13px', m: '15px', l: '18px', xl: '22px' }[k]}">${R.SIZES[k].name}</button>`).join('');
+    if (kind === 'color') return `<div class="rt-menu-title">Цвет текста</div><div class="rt-swatches">` + Object.keys(R.COLORS).map((k) => `<button type="button" class="rt-swatch ${last.color === k ? 'on' : ''}" data-color="${k}" title="${R.COLOR_NAMES[k]}" aria-label="${R.COLOR_NAMES[k]}" style="background:var(--tc-${k})"></button>`).join('') + `</div><button type="button" class="rt-item" data-color="reset">${L.icon('x', 15)}Обычный цвет</button>`;
+    if (kind === 'mark') return `<div class="rt-menu-title">Маркер</div><div class="rt-swatches">` + Object.keys(R.MARKS).map((k) => `<button type="button" class="rt-swatch mark ${last.mark === k ? 'on' : ''}" data-mark="${k}" title="Маркер" aria-label="Маркер" style="background:var(--hl-${k})"></button>`).join('') + `</div><button type="button" class="rt-item" data-mark="reset">${L.icon('x', 15)}Без маркера</button>`;
+    return '';
+  }
+
+  // Подключает панель к полю. onChange вызывается после каждого изменения оформления.
+  R.attach = function (wrap, ed, onChange) {
+    const bar = wrap.querySelector('.rt-bar');
+    const menu = wrap.querySelector('.rt-menu');
+    let saved = null;
+    const inEd = (node) => node && ed.contains(node.nodeType === 1 ? node : node.parentNode);
+    const onSel = () => {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount && inEd(sel.anchorNode)) { saved = sel.getRangeAt(0).cloneRange(); state(); }
+    };
+    document.addEventListener('selectionchange', onSel);
+    const restore = () => {
+      ed.focus({ preventScroll: true });
+      if (saved) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(saved); }
+    };
+    const exec = (name, value) => {
+      restore();
+      try { document.execCommand('styleWithCSS', false, true); } catch (e) { /* старый браузер */ }
+      document.execCommand(name, false, value);
+      R.normalize(ed);
+      onSel();
+      onChange();
+    };
+    function state() {
+      ['bold', 'italic', 'underline', 'strikeThrough', 'insertUnorderedList'].forEach((c) => {
+        const b = bar.querySelector(`[data-rt="${c}"]`);
+        let on = false;
+        try { on = document.queryCommandState(c); } catch (e) { /* нет поддержки */ }
+        if (b) b.classList.toggle('on', on);
+      });
+    }
+    const closeMenu = () => { menu.hidden = true; bar.querySelectorAll('[data-menu]').forEach((b) => b.classList.remove('open')); };
+    const openMenu = (btn) => {
+      const kind = btn.dataset.menu;
+      if (!menu.hidden && menu.dataset.kind === kind) { closeMenu(); return; }
+      closeMenu();
+      menu.innerHTML = menuHTML(kind);
+      menu.dataset.kind = kind;
+      menu.hidden = false;
+      btn.classList.add('open');
+      const wb = wrap.getBoundingClientRect(), bb = btn.getBoundingClientRect();
+      menu.style.top = bb.bottom - wb.top + 6 + 'px';
+      menu.style.left = Math.max(0, Math.min(bb.left - wb.left, wb.width - menu.offsetWidth)) + 'px';
+    };
+    const remember = (k, v) => { last[k] = v; L.store('rtLast', last); };
+    // кнопки панели не забирают фокус у текста — иначе пропадёт выделение
+    const keep = (e) => { if (e.target.closest('.rt-bar button, .rt-menu button')) e.preventDefault(); };
+    wrap.addEventListener('mousedown', keep);
+    wrap.addEventListener('pointerdown', keep);
+    wrap.addEventListener('click', (e) => {
+      const m = e.target.closest('[data-menu]');
+      if (m) { openMenu(m); return; }
+      const b = e.target.closest('[data-rt],[data-font],[data-size],[data-color],[data-mark]');
+      if (!b || !wrap.contains(b)) return;
+      const d = b.dataset;
+      if (d.rt === 'color') exec('foreColor', R.COLORS[last.color]);
+      else if (d.rt === 'mark') exec('hiliteColor', R.MARKS[last.mark]);
+      else if (d.rt === 'clear') { exec('removeFormat'); exec('hiliteColor', RESET_MARK); }
+      else if (d.rt) exec(d.rt);
+      else if (d.font) exec('fontName', R.FONTS[d.font].family);
+      else if (d.size) exec('fontSize', String(R.SIZES[d.size].n));
+      else if (d.color === 'reset') exec('foreColor', RESET_COLOR);
+      else if (d.color) { remember('color', d.color); L.$('#rtColorBar', wrap).style.background = `var(--tc-${d.color})`; exec('foreColor', R.COLORS[d.color]); }
+      else if (d.mark === 'reset') exec('hiliteColor', RESET_MARK);
+      else if (d.mark) { remember('mark', d.mark); L.$('#rtMarkBar', wrap).style.background = `var(--hl-${d.mark})`; exec('hiliteColor', R.MARKS[d.mark]); }
+      if (!d.menu) closeMenu();
+    });
+    const outside = (e) => { if (!menu.hidden && !e.target.closest('.rt-menu, [data-menu]')) closeMenu(); };
+    const onKey = (e) => { if (e.key === 'Escape') closeMenu(); };
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', onKey);
+    // Вставка — только простым текстом: без чужих шрифтов и мусора со страниц
+    ed.addEventListener('paste', (e) => {
+      const text = e.clipboardData && e.clipboardData.getData('text/plain');
+      if (text == null) return;
+      e.preventDefault();
+      document.execCommand('insertText', false, text);
+    });
+    ed.addEventListener('focus', () => {
+      try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) { /* нет поддержки */ }
+      try { document.execCommand('styleWithCSS', false, true); } catch (e) { /* нет поддержки */ }
+    });
+    // Ctrl+B / Ctrl+I / Ctrl+U тоже проходят через нашу чистку
+    ed.addEventListener('input', () => { if (ed.querySelector('font, b[style], [style*="rgb"]')) R.normalize(ed); });
+    return () => {
+      document.removeEventListener('selectionchange', onSel);
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', onKey);
+    };
+  };
+})();
+
 /* ===== js/view-texts.js ===== */
 /* MERCY · Тексты: заготовки для зубрёжки перед собеседованием, встречей, термином или важным событием.
    Список → чтение (крупный шрифт, «Проверь себя» с размытыми абзацами, чтение вслух) → редактор (сохраняется сам). */
@@ -3254,7 +3584,10 @@
   let cram = false, cramId = null;
   const revealed = new Set();
   let reading = false, readingAt = -1;
-  let saveTimer = 0, dirty = false;
+  let saveTimer = 0, dirty = false, detach = null;
+  // текст с оформлением: сохранённый HTML или простой текст старых записей
+  const htmlOf = (x) => (x.html ? L.rich.sanitize(x.html) : L.rich.fromPlain(x.body));
+  const chunksOf = (x) => L.rich.chunks(htmlOf(x));
   let fontSize = Number(L.load('textFont', 18)) || 18;
 
   const params = () => new URLSearchParams(location.hash.split('?')[1] || '');
@@ -3310,6 +3643,7 @@
 
   function show() {
     flush(); // ушли из редактора — сохраняем
+    if (detach) { detach(); detach = null; }
     stopReading();
     const p = params();
     if (p.get('new')) { renderEditor(null, p); return; }
@@ -3392,7 +3726,7 @@
     if (curId !== x.id || cramId !== x.id) { revealed.clear(); cram = cram && cramId === x.id; }
     curId = x.id;
     cramId = x.id;
-    const ps = paras(x.body);
+    const ps = chunksOf(x);
     const lg = langOf(x.body);
     const n = words(x.body);
     el.innerHTML = `
@@ -3417,7 +3751,7 @@
         ${cram ? `<div class="tx-cram-hint"><span>🙈 Текст спрятан. Вспомни абзац, потом нажми на него и проверь себя. <b id="txOpened">${revealed.size} / ${ps.length}</b></span>
           <span class="grow"></span><button type="button" class="btn ghost sm" data-tx="reveal">Показать всё</button><button type="button" class="btn ghost sm" data-tx="hide">Скрыть всё</button></div>` : ''}
         <div class="tx-body ${cram ? 'cram' : ''}" style="font-size:${fontSize}px" lang="${lg}">
-          ${ps.length ? ps.map((p, i) => `<p data-p="${i}" class="${revealed.has(i) ? 'shown' : ''} ${readingAt === i ? 'reading' : ''}">${L.esc(p)}</p>`).join('') : '<p class="hint">Текст пока пустой. Нажми «Изменить», чтобы вставить его.</p>'}
+          ${ps.length ? ps.map((p, i) => `<div data-p="${i}" class="tx-chunk ${revealed.has(i) ? 'shown' : ''} ${readingAt === i ? 'reading' : ''}">${p.html}</div>`).join('') : '<p class="hint">Текст пока пустой. Нажми «Изменить», чтобы вставить его.</p>'}
         </div>
         <div class="tx-done">
           <button type="button" class="btn primary" data-tx="done">${L.icon('check', 18)}Я повторил</button>
@@ -3428,8 +3762,8 @@
 
   function highlight(i) {
     readingAt = i;
-    L.$$('.tx-body p', el).forEach((p) => p.classList.toggle('reading', Number(p.dataset.p) === i));
-    const p = i >= 0 && L.$(`.tx-body p[data-p="${i}"]`, el);
+    L.$$('.tx-body [data-p]', el).forEach((p) => p.classList.toggle('reading', Number(p.dataset.p) === i));
+    const p = i >= 0 && L.$(`.tx-body [data-p="${i}"]`, el);
     if (p) p.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
   function setReadBtn() {
@@ -3445,7 +3779,7 @@
   function readAloud(x) {
     if (reading) { stopReading(); return; }
     if (!L.speech.available()) { L.toast('Этот браузер не умеет читать вслух.', 'error'); return; }
-    const ps = paras(x.body);
+    const ps = chunksOf(x).map((c) => c.text);
     if (!ps.length) return;
     reading = true;
     setReadBtn();
@@ -3478,27 +3812,46 @@
           <div class="tx-cats" id="txCats">${CATS.map((c) => `<button type="button" class="chip ${d.cat === c ? 'on' : ''}" data-cat="${c}">${L.TEXT_CATS[c].emoji} ${L.TEXT_CATS[c].name}</button>`).join('')}</div>
           <label class="tx-date" title="День собеседования, встречи или события — появится обратный отсчёт">${L.icon('calendar', 16)}<span>Когда</span><input type="date" class="input sm" id="txDate"></label>
         </div>
-        <textarea class="tx-textarea" id="txBody" placeholder="Вставь или напиши текст для зубрёжки…&#10;&#10;Совет: оставляй пустую строку между абзацами — так удобно учить по кусочкам в режиме «Проверь себя»."></textarea>
+        <div class="tx-rich-wrap" id="txRichWrap">
+          ${L.rich.toolbarHTML()}
+          <div class="tx-rich" id="txBody" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Текст"
+            data-placeholder="Вставь или напиши текст для зубрёжки…&#10;&#10;Выдели слова — и раскрась их, подчеркни маркером или поменяй шрифт на панели выше.&#10;Пустая строка между абзацами — так удобно учить по кусочкам в режиме «Проверь себя»."></div>
+        </div>
         <div class="tx-edit-foot hint" id="txCount"></div>
       </div>`;
     L.$('#txTitle', el).value = d.title;
-    L.$('#txBody', el).value = d.body;
     L.$('#txDate', el).value = d.date;
-    L.autosize(L.$('#txBody', el));
+    const ed = L.$('#txBody', el);
+    ed.innerHTML = x ? htmlOf(x) : '<p><br></p>';
+    detach = L.rich.attach(L.$('#txRichWrap', el), ed, () => { count(); scheduleSave(); });
     count();
-    setTimeout(() => (d.title && !x ? L.$('#txBody', el) : x ? L.$('#txBody', el) : L.$('#txTitle', el)).focus(), 40);
+    setTimeout(() => {
+      if (!x && !d.title) { L.$('#txTitle', el).focus(); return; }
+      // курсор — в конец текста
+      ed.focus();
+      const r = document.createRange();
+      r.selectNodeContents(ed);
+      r.collapse(false);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }, 40);
   }
   function collect() {
     const t = L.$('#txTitle', el), b = L.$('#txBody', el), dt = L.$('#txDate', el), c = L.$('#txCats .chip.on', el);
     if (!t || !b) return null;
-    return { title: t.value.trim(), body: b.value.replace(/\s+$/, ''), date: dt ? dt.value : '', cat: c ? c.dataset.cat : 'other' };
+    const html = L.rich.sanitize(b.innerHTML);
+    const body = L.rich.plain(html);
+    return { title: t.value.trim(), body, html: body.trim() ? html : '', date: dt ? dt.value : '', cat: c ? c.dataset.cat : 'other' };
   }
   function count() {
     const b = L.$('#txBody', el);
     const box = L.$('#txCount', el);
     if (!b || !box) return;
-    const n = words(b.value);
-    box.textContent = n ? `${n} ${L.plural(n, ['слово', 'слова', 'слов'])} · ${b.value.length} знаков · ~${minutes(b.value)} мин вслух · абзацев: ${paras(b.value).length}` : 'Сохраняется само, кнопка «Готово» — чтобы перейти к чтению.';
+    const text = L.rich.plain(b.innerHTML);
+    b.classList.toggle('is-empty', !text.trim() && !b.querySelector('li'));
+    const n = words(text);
+    box.textContent = n ? `${n} ${L.plural(n, ['слово', 'слова', 'слов'])} · ${text.length} знаков · ~${minutes(text)} мин вслух · абзацев: ${L.rich.chunks(b.innerHTML).length}` : 'Сохраняется само, кнопка «Готово» — чтобы перейти к чтению.';
   }
   function setSaved(txt) { const s = L.$('#txSaved', el); if (s) s.textContent = txt; }
   function scheduleSave() {
@@ -3524,7 +3877,7 @@
     } else {
       const x = L.textById(curId);
       if (!x) return;
-      if (x.title === d.title && x.body === d.body && x.date === d.date && x.cat === d.cat) { setSaved('Сохранено ✓'); return; }
+      if (x.title === d.title && x.body === d.body && x.html === d.html && x.date === d.date && x.cat === d.cat) { setSaved('Сохранено ✓'); return; }
       L.updateText(curId, d);
     }
     setSaved('Сохранено ✓');
@@ -3554,13 +3907,13 @@
       scheduleSave();
       return;
     }
-    const para = e.target.closest('.tx-body.cram p[data-p]');
+    const para = e.target.closest('.tx-body.cram [data-p]');
     if (para) {
       const i = Number(para.dataset.p);
       if (revealed.has(i)) revealed.delete(i); else revealed.add(i);
       para.classList.toggle('shown', revealed.has(i));
       const o = L.$('#txOpened', el);
-      if (o) o.textContent = `${revealed.size} / ${L.$$('.tx-body p[data-p]', el).length}`;
+      if (o) o.textContent = `${revealed.size} / ${L.$$('.tx-body [data-p]', el).length}`;
       return;
     }
     const b = e.target.closest('[data-tx]');
@@ -3585,7 +3938,7 @@
       renderReader(x);
     } else if (act === 'reveal' || act === 'hide') {
       revealed.clear();
-      if (act === 'reveal') paras(x.body).forEach((_, i) => revealed.add(i));
+      if (act === 'reveal') chunksOf(x).forEach((_, i) => revealed.add(i));
       renderReader(x);
     } else if (act === 'read') {
       readAloud(x);
