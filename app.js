@@ -1,4 +1,4 @@
-/* Lingua 20261201-105517 — собранный файл. Не редактируй: исходники лежат в папке js/ */
+/* Lingua 20261201-112239 — собранный файл. Не редактируй: исходники лежат в папке js/ */
 
 /* ===== js/core.js ===== */
 /* Lingua · core — состояние, хранилище, утилиты и общие элементы интерфейса */
@@ -219,9 +219,33 @@
     cur.splice(0, cur.length, ...next);
   };
 
+  /* ---------- Тексты для зубрёжки (собеседования, встречи, термины, события) ----------
+     Текст = { id, title, body, cat, date ('ГГГГ-ММ-ДД' — день встречи, можно пусто), pinned, reads, lastRead, created, updated } */
+  L.TEXT_CATS = {
+    interview: { name: 'Собеседование', many: 'Собеседования', emoji: '💼' },
+    meeting: { name: 'Встреча', many: 'Встречи', emoji: '🤝' },
+    terms: { name: 'Термины', many: 'Термины', emoji: '📚' },
+    event: { name: 'Событие', many: 'События', emoji: '📅' },
+    other: { name: 'Другое', many: 'Другое', emoji: '✏️' },
+  };
+  L.canonText = (x) => ({
+    id: String(x.id),
+    title: String(x.title || '').trim(),
+    body: String(x.body || ''),
+    cat: L.TEXT_CATS[x.cat] ? x.cat : 'other',
+    date: /^\d{4}-\d{2}-\d{2}$/.test(String(x.date || '')) ? String(x.date) : '',
+    pinned: !!x.pinned,
+    reads: Math.max(0, Number(x.reads) || 0),
+    lastRead: isoStr(x.lastRead),
+    created: isoStr(x.created),
+    updated: isoStr(x.updated) || isoStr(x.created),
+  });
+
   L.state = {
     settings: merge(DEFAULT_SETTINGS, L.load('settings', {})),
     notes: L.load('notes', []),
+    texts: L.load('texts', []),
+    textsDeleted: L.load('textsDeleted', {}), // id удалённого текста → когда удалён
     threads: L.load('threads', null),
     threadsDeleted: L.load('threadsDeleted', {}), // id удалённого чата → когда удалён
     stats: merge({ days: {} }, L.load('stats', {})),
@@ -233,6 +257,8 @@
     .map((n) => Object.assign({ note: '', tags: [], src: 'manual', srs: {}, created: new Date().toISOString() }, n, { t: L.cleanT(n.t) }));
   if (!Array.isArray(L.state.history)) L.state.history = [];
   if (!L.state.threadsDeleted || typeof L.state.threadsDeleted !== 'object') L.state.threadsDeleted = {};
+  if (!L.state.textsDeleted || typeof L.state.textsDeleted !== 'object') L.state.textsDeleted = {};
+  L.state.texts = (Array.isArray(L.state.texts) ? L.state.texts : []).filter((x) => x && x.id).map(L.canonText);
   if (Array.isArray(L.state.threads)) {
     L.state.threads = L.mergeThreads([L.state.threads], L.state.threadsDeleted);
   } else {
@@ -251,6 +277,38 @@
   L.saveSettings = () => L.store('settings', L.state.settings);
   L.saveNotes = () => { L.store('notes', L.state.notes); L.store('deleted', L.state.deleted); L.emit('notes'); };
   L.saveChats = () => { L.store('threads', L.state.threads); L.store('threadsDeleted', L.state.threadsDeleted); L.emit('chats'); };
+  L.saveTexts = () => { L.store('texts', L.state.texts); L.store('textsDeleted', L.state.textsDeleted); L.emit('texts'); };
+  L.textById = (id) => L.state.texts.find((x) => x.id === id);
+  L.textTitle = (x) => x.title || (String(x.body || '').trim().split('\n')[0] || '').slice(0, 80) || 'Без названия';
+  L.addText = function (d) {
+    const now = new Date().toISOString();
+    const x = L.canonText(Object.assign({ cat: 'other' }, d, { id: L.uid(), created: now, updated: now }));
+    L.state.texts.unshift(x);
+    L.saveTexts();
+    return x;
+  };
+  L.updateText = function (id, patch) {
+    const x = L.textById(id);
+    if (!x) return null;
+    Object.assign(x, L.canonText(Object.assign({}, x, patch, { updated: new Date().toISOString() })));
+    L.saveTexts();
+    return x;
+  };
+  L.deleteText = function (id) {
+    const i = L.state.texts.findIndex((x) => x.id === id);
+    if (i < 0) return null;
+    const [x] = L.state.texts.splice(i, 1);
+    L.state.textsDeleted[id] = new Date().toISOString();
+    L.saveTexts();
+    return x;
+  };
+  L.restoreText = function (x) {
+    if (!x || L.textById(x.id)) return;
+    delete L.state.textsDeleted[x.id];
+    x.updated = new Date().toISOString();
+    L.state.texts.unshift(x);
+    L.saveTexts();
+  };
   L.threadById = (id) => L.state.threads.find((t) => t.id === id);
   L.threadsOf = (lang) => L.state.threads.filter((t) => t.lang === lang).sort((a, b) => b.updated.localeCompare(a.updated) || b.created.localeCompare(a.created));
   L.newThread = function (lang, firstText, title) {
@@ -337,7 +395,7 @@
   };
   L.dayActive = (k) => {
     const d = L.state.stats.days[k];
-    return !!d && ((d.reviews || 0) + (d.added || 0) + (d.tutor || 0) + (d.translated || 0)) > 0;
+    return !!d && ((d.reviews || 0) + (d.added || 0) + (d.tutor || 0) + (d.translated || 0) + (d.texts || 0)) > 0;
   };
   L.streak = function () {
     let k = L.today(), s = 0;
@@ -541,6 +599,12 @@
     bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
     menu: '<path d="M4 6.5h16M4 12h16M4 17.5h16"/>',
     next: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
+    text: '<path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>',
+    back: '<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>',
+    prev: '<path d="M19 12H5"/><path d="m11 6-6 6 6 6"/>',
+    pin: '<path d="M9 4h6l-1 6 3 3H7l3-3z"/><path d="M12 13v7"/>',
+    eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+    calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
     quote: '<path d="M10 7H6.5A2.5 2.5 0 0 0 4 9.5V13h5v-3H7"/><path d="M20 7h-3.5A2.5 2.5 0 0 0 14 9.5V13h5v-3h-2"/><path d="M9 13c0 2.5-1.2 4-4 4.5"/><path d="M19 13c0 2.5-1.2 4-4 4.5"/>',
   };
   L.icon = (name, size = 18) =>
@@ -1115,7 +1179,7 @@
   const L = window.L;
   const has = 'speechSynthesis' in window;
   const sp = (L.speech = { voices: [] });
-  let currentBtn = null;
+  let currentBtn = null, gen = 0;
   const warned = {};
 
   sp.available = () => has;
@@ -1148,10 +1212,11 @@
   sp.speak = function (text, lang, opts = {}) {
     if (!has) { L.toast('Этот браузер не умеет озвучивать текст.', 'error'); return; }
     const btn = opts.btn || null;
-    if (btn && currentBtn === btn && speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
+    if (btn && currentBtn === btn && speechSynthesis.speaking) { gen++; speechSynthesis.cancel(); return; }
     speechSynthesis.cancel();
     if (currentBtn) currentBtn.classList.remove('speaking');
     currentBtn = null;
+    const my = ++gen;
     const clean = String(text || '').replace(/[*_`#>]/g, '').trim();
     if (!clean || !L.LANGS[lang]) return;
     const u = new SpeechSynthesisUtterance(clean);
@@ -1170,11 +1235,13 @@
       if (btn) btn.classList.remove('speaking');
       if (currentBtn === btn) currentBtn = null;
     };
-    u.onend = end;
+    // opts.onend — только если дочитали сами, а не остановили и не начали другое (так читаются тексты по абзацам)
+    u.onend = () => { end(); if (opts.onend && my === gen) opts.onend(); };
     u.onerror = end;
     speechSynthesis.speak(u);
   };
   sp.stop = () => {
+    gen++;
     if (!has) return;
     speechSynthesis.cancel();
     if (currentBtn) currentBtn.classList.remove('speaking');
@@ -1440,12 +1507,17 @@
   function merge(a, b) {
     a = a || {};
     b = b && Array.isArray(b.notes) ? b : {};
-    const deleted = {};
-    [b.deleted || {}, a.deleted || {}].forEach((src) => {
-      Object.keys(src).forEach((id) => { if (!deleted[id] || String(src[id]) > deleted[id]) deleted[id] = String(src[id]); });
-    });
     const cutoff = new Date(Date.now() - 180 * 864e5).toISOString();
-    Object.keys(deleted).forEach((id) => { if (deleted[id] < cutoff) delete deleted[id]; });
+    // отметки удаления с двух устройств: берём более позднюю, старше 180 дней забываем
+    const tombs = (x, y) => {
+      const out = {};
+      [x || {}, y || {}].forEach((src) => {
+        Object.keys(src).forEach((id) => { if (!out[id] || String(src[id]) > out[id]) out[id] = String(src[id]); });
+      });
+      Object.keys(out).forEach((id) => { if (out[id] < cutoff) delete out[id]; });
+      return out;
+    };
+    const deleted = tombs(b.deleted, a.deleted);
 
     const byId = new Map();
     (b.notes || []).concat(a.notes || []).forEach((n) => {
@@ -1460,12 +1532,21 @@
 
     // Чаты репетитора: несколько на язык. Удалённые помнятся (threadsDeleted), как записи.
     // Старый формат в облаке (chats по языкам — его пишет ещё не обновлённое устройство) превращается в первый чат языка.
-    const threadsDeleted = {};
-    [b.threadsDeleted || {}, a.threadsDeleted || {}].forEach((src) => {
-      Object.keys(src).forEach((id) => { if (!threadsDeleted[id] || String(src[id]) > threadsDeleted[id]) threadsDeleted[id] = String(src[id]); });
-    });
-    Object.keys(threadsDeleted).forEach((id) => { if (threadsDeleted[id] < cutoff) delete threadsDeleted[id]; });
+    const threadsDeleted = tombs(b.threadsDeleted, a.threadsDeleted);
     const threads = L.mergeThreads([b.threads, L.legacyThreads(b.chats, b.chatCleared), a.threads], threadsDeleted);
+
+    // Тексты для зубрёжки: как записи — побеждает более свежая версия, удалённые не возвращаются
+    const textsDeleted = tombs(b.textsDeleted, a.textsDeleted);
+    const byText = new Map();
+    (Array.isArray(b.texts) ? b.texts : []).concat(Array.isArray(a.texts) ? a.texts : []).forEach((x) => {
+      if (!x || !x.id) return;
+      const ex = byText.get(x.id);
+      if (!ex || ts(x) > ts(ex)) byText.set(x.id, x);
+    });
+    const texts = [...byText.values()]
+      .filter((x) => !(textsDeleted[x.id] && textsDeleted[x.id] >= ts(x)))
+      .map(L.canonText)
+      .sort((x, y) => y.created.localeCompare(x.created) || x.id.localeCompare(y.id));
 
     const days = {};
     [(b.stats || {}).days || {}, (a.stats || {}).days || {}].forEach((src) => {
@@ -1480,7 +1561,7 @@
     const pa = a.prefs || {}, pb = b.prefs || {};
     const prefs = canonPrefs(String(pa.updated || '') > String(pb.updated || '') ? pa : pb);
 
-    return { app: 'lingua', v: 2, notes, deleted: sortObj(deleted), threads, threadsDeleted: sortObj(threadsDeleted), stats: { days: sortedDays }, prefs };
+    return { app: 'lingua', v: 2, notes, deleted: sortObj(deleted), threads, threadsDeleted: sortObj(threadsDeleted), texts, textsDeleted: sortObj(textsDeleted), stats: { days: sortedDays }, prefs };
   }
   sync.merge = merge; // для проверки
 
@@ -1491,6 +1572,8 @@
       deleted: L.state.deleted,
       threads: L.state.threads,
       threadsDeleted: L.state.threadsDeleted,
+      texts: L.state.texts,
+      textsDeleted: L.state.textsDeleted,
       stats: L.state.stats,
       prefs: { updated: s.prefsUpdated, levels: s.levels, learn: s.learn, newPerDay: s.newPerDay },
     };
@@ -1504,6 +1587,8 @@
       L.state.deleted = m.deleted;
       L.setThreads(m.threads);
       L.state.threadsDeleted = m.threadsDeleted;
+      L.state.texts.splice(0, L.state.texts.length, ...m.texts);
+      L.state.textsDeleted = m.textsDeleted;
       L.state.stats.days = m.stats.days;
       const s = L.state.settings;
       if (m.prefs.updated && m.prefs.updated !== s.prefsUpdated) {
@@ -1517,6 +1602,7 @@
       }
       L.saveNotes();
       L.saveChats();
+      L.saveTexts();
       L.saveStats();
       L.emit('stats');
     } finally {
@@ -1605,6 +1691,7 @@
   sync.init = function () {
     L.on('notes', () => schedule());
     L.on('chats', () => schedule());
+    L.on('texts', () => schedule());
     L.on('prefs', () => schedule(2000));
     document.addEventListener('visibilitychange', () => {
       if (!st.token) return;
@@ -1664,8 +1751,20 @@
     const todayCards = t.due + t.newToday;
     const langs = L.LEARN.filter((l) => s.learn[l]);
 
+    // тексты, у которых встреча в ближайшую неделю — напоминание повторить
+    const soon = L.state.texts
+      .filter((x) => x.date && L.daysUntil(x.date) >= 0 && L.daysUntil(x.date) <= 7)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(0, 2);
+    const soonWhen = (x) => { const d = L.daysUntil(x.date); return d === 0 ? 'сегодня!' : L.fmtIn(d); };
+
     el.innerHTML = `
-      <a class="mobile-brand" href="#home" aria-label="MERCY"><img src="icon.svg" alt="" width="30" height="30"><span class="brand-name">MERCY</span></a>
+      <div class="mobile-top">
+        <a class="mobile-brand" href="#home" aria-label="MERCY"><img src="icon.svg" alt="" width="30" height="30"><span class="brand-name">MERCY</span></a>
+        <span class="mobile-streak ${L.dayActive(L.today()) ? 'today' : ''}" title="Дней подряд">${L.icon('flame', 16)}<b>${streak}</b></span>
+        <span class="grow"></span>
+        <a class="icon-btn mobile-gear" href="#settings" title="Настройки" aria-label="Настройки">${L.icon('settings', 20)}</a>
+      </div>
       <header class="page-head"><div><h1>${greeting()}! 👋</h1><p class="sub">${L.esc(dateStr)}${L.sync.enabled() ? ` · ☁ ${L.esc(L.sync.label())}` : ''}</p></div></header>
 
       ${L.isFileCopy() ? `
@@ -1677,6 +1776,13 @@
         <button type="button" class="btn primary" data-export>${L.icon('download')}Скачать копию</button>
         <a class="btn" href="${L.SITE_URL}#settings" target="_blank" rel="noopener">Открыть сайт</a>
       </div>` : ''}
+
+      ${soon.map((x) => `
+      <a class="banner tx-soon cat-${x.cat}" href="#texts?id=${encodeURIComponent(x.id)}">
+        <div class="banner-ico">${L.TEXT_CATS[x.cat].emoji}</div>
+        <div class="grow"><b>${L.esc(L.textTitle(x))}</b><div class="hint">${L.TEXT_CATS[x.cat].name} ${L.esc(soonWhen(x))} — прогони текст ещё раз${x.reads ? ` (уже ${x.reads}×)` : ''}</div></div>
+        <span class="btn primary sm">Повторить</span>
+      </a>`).join('')}
 
       ${L.ai.ready() ? '' : `
       <div class="banner">
@@ -1722,6 +1828,7 @@
         <a class="qa" href="#translate"><span class="qa-ico">${L.icon('translate', 20)}</span><span>Перевести<small>RU ⇄ DE · EN · PL</small></span></a>
         <a class="qa" href="#notes" data-capture><span class="qa-ico">${L.icon('edit', 20)}</span><span>Быстрая запись<small>как в Телеге</small></span></a>
         <a class="qa" href="#tutor"><span class="qa-ico">${L.icon('chat', 20)}</span><span>Задание от репетитора<small>${L.badge(s.tutorLang)} уровень ${L.esc(s.levels[s.tutorLang] || '')}</small></span></a>
+        <a class="qa" href="#texts"><span class="qa-ico">${L.icon('text', 20)}</span><span>Тексты для зубрёжки<small>${L.state.texts.length ? `${L.state.texts.length} ${L.plural(L.state.texts.length, ['текст', 'текста', 'текстов'])}` : 'собеседования, встречи'}</small></span></a>
       </div>
 
       <div class="home-quote" data-wisdom="compact"></div>`;
@@ -3133,6 +3240,379 @@
   L.views.tutor = { mount, show };
 })();
 
+/* ===== js/view-texts.js ===== */
+/* MERCY · Тексты: заготовки для зубрёжки перед собеседованием, встречей, термином или важным событием.
+   Список → чтение (крупный шрифт, «Проверь себя» с размытыми абзацами, чтение вслух) → редактор (сохраняется сам). */
+(function () {
+  'use strict';
+  const L = window.L;
+  const CATS = Object.keys(L.TEXT_CATS);
+  let el;
+  let mode = 'list'; // list | read | edit
+  let curId = null; // текст, который читаем или правим
+  let filter = 'all', query = '';
+  let cram = false, cramId = null;
+  const revealed = new Set();
+  let reading = false, readingAt = -1;
+  let saveTimer = 0, dirty = false;
+  let fontSize = Number(L.load('textFont', 18)) || 18;
+
+  const params = () => new URLSearchParams(location.hash.split('?')[1] || '');
+  const enc = encodeURIComponent;
+
+  /* ---------- Мелочи ---------- */
+  const fmtDay = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }); };
+  function when(date, short) {
+    if (!date) return null;
+    const d = L.daysUntil(date);
+    if (d < 0) return { cls: 'past', txt: 'было ' + fmtDay(date) };
+    if (d === 0) return { cls: 'today', txt: 'сегодня!' };
+    return { cls: d <= 7 ? 'soon' : '', txt: L.fmtIn(d) + (short ? '' : ' · ' + fmtDay(date)) };
+  }
+  // short — для карточек в списке (там мало места), полная дата — в режиме чтения
+  const whenPill = (date, short) => { const w = when(date, short); return w ? `<span class="tx-when ${w.cls}" title="${fmtDayFull(date)}">${L.icon('calendar', 13)}${L.esc(w.txt)}</span>` : ''; };
+  const fmtDayFull = (key) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }); };
+  const words = (s) => (String(s || '').match(/\S+/g) || []).length;
+  const minutes = (s) => Math.max(1, Math.round(words(s) / 130)); // ~130 слов в минуту вслух
+  function ago(iso) {
+    if (!iso) return '';
+    const k = L.dayKey(new Date(iso));
+    if (k === L.today()) return 'сегодня';
+    if (k === L.addDays(L.today(), -1)) return 'вчера';
+    return fmtDay(k);
+  }
+  function paras(body) {
+    const b = String(body || '').replace(/\r/g, '').trim();
+    if (!b) return [];
+    let ps = b.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
+    // нет пустых строк, но много строк — учим построчно
+    if (ps.length === 1 && ps[0].split('\n').length > 3) ps = ps[0].split('\n').map((s) => s.trim()).filter(Boolean);
+    return ps;
+  }
+  const langOf = (s) => L.detectLang(String(s || '').slice(0, 600));
+  const catChip = (c) => `<span class="tx-cat">${L.TEXT_CATS[c].emoji} ${L.TEXT_CATS[c].name}</span>`;
+
+  /* ---------- Вход в раздел ---------- */
+  function mount(root) {
+    el = root;
+    el.addEventListener('click', onClick);
+    el.addEventListener('input', onInput);
+    // пришли данные с другого устройства — обновляем список и чтение (редактор не трогаем, чтобы не сбить ввод)
+    L.on('sync', () => {
+      if (el.hidden || mode === 'edit' || reading) return;
+      if (document.activeElement && document.activeElement.id === 'txSearch') renderResults(); // не сбиваем поиск
+      else show();
+    });
+    const flushNow = () => { if (mode === 'edit') flush(); };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushNow(); });
+    window.addEventListener('pagehide', flushNow);
+  }
+
+  function show() {
+    flush(); // ушли из редактора — сохраняем
+    stopReading();
+    const p = params();
+    if (p.get('new')) { renderEditor(null, p); return; }
+    const x = p.get('id') && L.textById(p.get('id'));
+    if (x && p.get('edit')) renderEditor(x, p);
+    else if (x) renderReader(x);
+    else renderList();
+  }
+
+  /* ---------- Список ---------- */
+  function renderList() {
+    mode = 'list';
+    curId = null;
+    const all = L.state.texts;
+    const count = (c) => all.filter((x) => x.cat === c).length;
+    el.innerHTML = `
+      <header class="page-head">
+        <div><h1>Тексты</h1><p class="sub">Заготовки для зубрёжки: собеседования, встречи, термины, важные события</p></div>
+        <span class="grow"></span>
+        <a class="btn primary" href="#texts?new=1">${L.icon('plus')}Новый текст</a>
+      </header>
+      ${all.length ? `
+      <div class="toolbar">
+        <label class="search">${L.icon('search')}<input class="input" id="txSearch" type="search" placeholder="Найти в текстах…" value="${L.esc(query)}"></label>
+        <div class="filters" id="txFilters">
+          <button type="button" class="chip ${filter === 'all' ? 'on' : ''}" data-filter="all">Все · ${all.length}</button>
+          ${CATS.filter(count).map((c) => `<button type="button" class="chip ${filter === c ? 'on' : ''}" data-filter="${c}">${L.TEXT_CATS[c].emoji} ${L.TEXT_CATS[c].many} · ${count(c)}</button>`).join('')}
+        </div>
+      </div>
+      <div id="txResults"></div>` : emptyHTML()}`;
+    if (all.length) renderResults();
+  }
+
+  function emptyHTML() {
+    const idea = (cat, title, text) => `<a class="tx-idea cat-${cat}" href="#texts?new=1&cat=${cat}&title=${enc(title)}"><span>${L.TEXT_CATS[cat].emoji}</span><b>${L.esc(title)}</b><small>${L.esc(text)}</small></a>`;
+    return `<div class="card tx-empty">
+      <div class="tx-empty-art">📝</div>
+      <h2>Здесь будут твои тексты для зубрёжки</h2>
+      <p class="hint">Вставь рассказ о себе для собеседования, план разговора, список терминов или речь — и прогоняй его перед встречей. Тексты синхронизируются с телефоном.</p>
+      <div class="tx-ideas">
+        ${idea('interview', 'Расскажите о себе', 'Собеседование')}
+        ${idea('meeting', 'План разговора', 'Встреча')}
+        ${idea('terms', 'Термины', 'Слова и определения')}
+        ${idea('event', 'Моя речь', 'Важное событие')}
+      </div>
+      <a class="btn primary lg" href="#texts?new=1">${L.icon('plus')}Создать текст</a>
+    </div>`;
+  }
+
+  function cardHTML(x) {
+    const ps = paras(x.body);
+    return `<a class="tx-card cat-${x.cat}" href="#texts?id=${enc(x.id)}">
+      <div class="tx-card-top">${catChip(x.cat)}${x.pinned ? `<span class="tx-pin" title="Закреплён">${L.icon('pin', 14)}</span>` : ''}${whenPill(x.date, true)}</div>
+      <h3>${L.esc(L.textTitle(x))}</h3>
+      <p class="tx-preview">${L.esc((x.title ? ps : ps.slice(1)).join('\n').slice(0, 420) || 'Пока пусто')}</p>
+      <div class="tx-card-foot">${x.body.trim() ? L.badge(langOf(x.body)) : ''}<span>${words(x.body)} ${L.plural(words(x.body), ['слово', 'слова', 'слов'])}</span><span>·</span><span>${ago(x.updated)}</span>${x.reads ? `<span class="tx-reads">${L.icon('check', 13)}${x.reads}×</span>` : ''}</div>
+    </a>`;
+  }
+
+  function renderResults() {
+    const box = L.$('#txResults', el);
+    if (!box) return;
+    const q = L.normText(query);
+    const list = L.state.texts.filter((x) => (filter === 'all' || x.cat === filter) && (!q || L.normText(x.title + ' ' + x.body).includes(q)));
+    const today = L.today();
+    const byUpd = (a, b) => b.updated.localeCompare(a.updated);
+    const soon = list.filter((x) => x.date && x.date >= today).sort((a, b) => a.date.localeCompare(b.date));
+    const taken = new Set(soon.map((x) => x.id));
+    const pinned = list.filter((x) => x.pinned && !taken.has(x.id)).sort(byUpd);
+    const rest = list.filter((x) => !x.pinned && !taken.has(x.id)).sort(byUpd);
+    const section = (title, icon, items) => (items.length ? `<div class="tx-section-title">${L.icon(icon, 15)}${title}</div><div class="tx-grid">${items.map(cardHTML).join('')}</div>` : '');
+    box.innerHTML = list.length
+      ? section('Скоро', 'calendar', soon) + section('Закреплённые', 'pin', pinned) + section(soon.length || pinned.length ? 'Остальные' : 'Все тексты', 'text', rest)
+      : `<div class="empty"><div class="big">🔍</div><h2>Ничего не нашлось</h2><p>Попробуй другое слово или выбери «Все».</p></div>`;
+  }
+
+  /* ---------- Чтение ---------- */
+  function renderReader(x) {
+    mode = 'read';
+    if (curId !== x.id || cramId !== x.id) { revealed.clear(); cram = cram && cramId === x.id; }
+    curId = x.id;
+    cramId = x.id;
+    const ps = paras(x.body);
+    const lg = langOf(x.body);
+    const n = words(x.body);
+    el.innerHTML = `
+      <div class="tx-bar">
+        <a class="btn ghost sm" href="#texts">${L.icon('back', 16)}Все тексты</a>
+        <span class="grow"></span>
+        <button type="button" class="icon-btn ${x.pinned ? 'on' : ''}" data-tx="pin" title="${x.pinned ? 'Открепить' : 'Закрепить сверху'}" aria-label="Закрепить">${L.icon('pin')}</button>
+        <button type="button" class="icon-btn" data-tx="delete" title="Удалить" aria-label="Удалить">${L.icon('trash')}</button>
+        <a class="btn sm" href="#texts?id=${enc(x.id)}&edit=1">${L.icon('edit', 16)}Изменить</a>
+      </div>
+      <article class="card tx-paper cat-${x.cat}">
+        <div class="tx-card-top">${catChip(x.cat)}${whenPill(x.date)}</div>
+        <h1 class="tx-title">${L.esc(L.textTitle(x))}</h1>
+        <div class="tx-meta">${x.body.trim() ? L.badge(lg) : ''}<span>${n} ${L.plural(n, ['слово', 'слова', 'слов'])} · ~${minutes(x.body)} мин вслух</span><span>·</span>
+          <span>${x.reads ? `повторено <b>${x.reads}</b> ${L.plural(x.reads, ['раз', 'раза', 'раз'])}, последний — ${ago(x.lastRead)}` : 'ещё не повторял'}</span></div>
+        <div class="tx-tools">
+          <div class="seg"><button type="button" data-tx="font-" title="Мельче" aria-label="Мельче">A−</button><button type="button" data-tx="font+" title="Крупнее" aria-label="Крупнее">A+</button></div>
+          <button type="button" class="btn sm ${cram ? 'primary' : ''}" data-tx="cram">${L.icon('eye', 16)}Проверь себя</button>
+          <button type="button" class="btn sm" data-tx="read" id="txRead">${L.icon(reading ? 'stop' : 'speaker', 16)}${reading ? 'Стоп' : 'Слушать'}</button>
+          <button type="button" class="btn sm" data-tx="copy">${L.icon('copy', 16)}Копировать</button>
+        </div>
+        ${cram ? `<div class="tx-cram-hint"><span>🙈 Текст спрятан. Вспомни абзац, потом нажми на него и проверь себя. <b id="txOpened">${revealed.size} / ${ps.length}</b></span>
+          <span class="grow"></span><button type="button" class="btn ghost sm" data-tx="reveal">Показать всё</button><button type="button" class="btn ghost sm" data-tx="hide">Скрыть всё</button></div>` : ''}
+        <div class="tx-body ${cram ? 'cram' : ''}" style="font-size:${fontSize}px" lang="${lg}">
+          ${ps.length ? ps.map((p, i) => `<p data-p="${i}" class="${revealed.has(i) ? 'shown' : ''} ${readingAt === i ? 'reading' : ''}">${L.esc(p)}</p>`).join('') : '<p class="hint">Текст пока пустой. Нажми «Изменить», чтобы вставить его.</p>'}
+        </div>
+        <div class="tx-done">
+          <button type="button" class="btn primary" data-tx="done">${L.icon('check', 18)}Я повторил</button>
+          <span class="hint">Отмечай каждый прогон — так видно, сколько раз ты его выучил. Засчитывается в серию дней 🔥</span>
+        </div>
+      </article>`;
+  }
+
+  function highlight(i) {
+    readingAt = i;
+    L.$$('.tx-body p', el).forEach((p) => p.classList.toggle('reading', Number(p.dataset.p) === i));
+    const p = i >= 0 && L.$(`.tx-body p[data-p="${i}"]`, el);
+    if (p) p.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+  function setReadBtn() {
+    const b = L.$('#txRead', el);
+    if (b) b.innerHTML = `${L.icon(reading ? 'stop' : 'speaker', 16)}${reading ? 'Стоп' : 'Слушать'}`;
+  }
+  function stopReading() {
+    if (reading) { reading = false; L.speech.stop(); }
+    if (el && mode === 'read') highlight(-1);
+    readingAt = -1;
+    setReadBtn();
+  }
+  function readAloud(x) {
+    if (reading) { stopReading(); return; }
+    if (!L.speech.available()) { L.toast('Этот браузер не умеет читать вслух.', 'error'); return; }
+    const ps = paras(x.body);
+    if (!ps.length) return;
+    reading = true;
+    setReadBtn();
+    const id = x.id;
+    const step = (i) => {
+      if (!reading || mode !== 'read' || curId !== id || el.hidden) { stopReading(); return; }
+      if (i >= ps.length) { stopReading(); return; }
+      highlight(i);
+      L.speech.speak(ps[i], L.detectLang(ps[i]), { onend: () => step(i + 1) });
+    };
+    step(0);
+  }
+
+  /* ---------- Редактор (сохраняется сам) ---------- */
+  function renderEditor(x, p) {
+    mode = 'edit';
+    curId = x ? x.id : null;
+    dirty = false;
+    const d = x || { title: p.get('title') || '', body: '', cat: L.TEXT_CATS[p.get('cat')] ? p.get('cat') : 'interview', date: '' };
+    el.innerHTML = `
+      <div class="tx-bar">
+        <a class="btn ghost sm" href="${x ? '#texts?id=' + enc(x.id) : '#texts'}">${L.icon('back', 16)}${x ? 'К тексту' : 'Все тексты'}</a>
+        <span class="hint tx-saved" id="txSaved">${x ? 'Сохранено ✓' : 'Начни писать — сохранится само'}</span>
+        <span class="grow"></span>
+        <button type="button" class="btn primary sm" data-tx="finish">${L.icon('check', 16)}Готово</button>
+      </div>
+      <div class="card tx-paper tx-edit cat-${d.cat}" id="txPaper">
+        <input class="tx-title-input" id="txTitle" maxlength="120" placeholder="Название — например, «Собеседование в DHL»" autocomplete="off">
+        <div class="tx-edit-row">
+          <div class="tx-cats" id="txCats">${CATS.map((c) => `<button type="button" class="chip ${d.cat === c ? 'on' : ''}" data-cat="${c}">${L.TEXT_CATS[c].emoji} ${L.TEXT_CATS[c].name}</button>`).join('')}</div>
+          <label class="tx-date" title="День собеседования, встречи или события — появится обратный отсчёт">${L.icon('calendar', 16)}<span>Когда</span><input type="date" class="input sm" id="txDate"></label>
+        </div>
+        <textarea class="tx-textarea" id="txBody" placeholder="Вставь или напиши текст для зубрёжки…&#10;&#10;Совет: оставляй пустую строку между абзацами — так удобно учить по кусочкам в режиме «Проверь себя»."></textarea>
+        <div class="tx-edit-foot hint" id="txCount"></div>
+      </div>`;
+    L.$('#txTitle', el).value = d.title;
+    L.$('#txBody', el).value = d.body;
+    L.$('#txDate', el).value = d.date;
+    L.autosize(L.$('#txBody', el));
+    count();
+    setTimeout(() => (d.title && !x ? L.$('#txBody', el) : x ? L.$('#txBody', el) : L.$('#txTitle', el)).focus(), 40);
+  }
+  function collect() {
+    const t = L.$('#txTitle', el), b = L.$('#txBody', el), dt = L.$('#txDate', el), c = L.$('#txCats .chip.on', el);
+    if (!t || !b) return null;
+    return { title: t.value.trim(), body: b.value.replace(/\s+$/, ''), date: dt ? dt.value : '', cat: c ? c.dataset.cat : 'other' };
+  }
+  function count() {
+    const b = L.$('#txBody', el);
+    const box = L.$('#txCount', el);
+    if (!b || !box) return;
+    const n = words(b.value);
+    box.textContent = n ? `${n} ${L.plural(n, ['слово', 'слова', 'слов'])} · ${b.value.length} знаков · ~${minutes(b.value)} мин вслух · абзацев: ${paras(b.value).length}` : 'Сохраняется само, кнопка «Готово» — чтобы перейти к чтению.';
+  }
+  function setSaved(txt) { const s = L.$('#txSaved', el); if (s) s.textContent = txt; }
+  function scheduleSave() {
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flush, 500);
+    setSaved('Сохраняю…');
+  }
+  function flush() {
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    if (mode !== 'edit') return;
+    const d = collect();
+    if (!d) return;
+    if (!curId) {
+      if (!dirty || (!d.title && !d.body.trim())) return; // ничего не написали — не создаём
+      const x = L.addText(d);
+      curId = x.id;
+      L.bump('texts');
+      history.replaceState(null, '', '#texts?id=' + enc(x.id) + '&edit=1'); // перезагрузка страницы откроет этот же текст
+      const back = L.$('.tx-bar a', el);
+      if (back) { back.href = '#texts?id=' + enc(x.id); back.lastChild.textContent = 'К тексту'; }
+    } else {
+      const x = L.textById(curId);
+      if (!x) return;
+      if (x.title === d.title && x.body === d.body && x.date === d.date && x.cat === d.cat) { setSaved('Сохранено ✓'); return; }
+      L.updateText(curId, d);
+    }
+    setSaved('Сохранено ✓');
+  }
+
+  /* ---------- Кнопки ---------- */
+  function onInput(e) {
+    if (e.target.id === 'txSearch') { query = e.target.value; renderResults(); return; }
+    if (mode !== 'edit') return;
+    if (e.target.id === 'txBody') count();
+    if (['txTitle', 'txBody', 'txDate'].includes(e.target.id)) scheduleSave();
+  }
+
+  async function onClick(e) {
+    const f = e.target.closest('[data-filter]');
+    if (f) {
+      filter = f.dataset.filter;
+      L.$$('#txFilters .chip', el).forEach((c) => c.classList.toggle('on', c === f));
+      renderResults();
+      return;
+    }
+    const cat = e.target.closest('[data-cat]');
+    if (cat && mode === 'edit') {
+      L.$$('#txCats .chip', el).forEach((c) => c.classList.toggle('on', c === cat));
+      const paper = L.$('#txPaper', el);
+      if (paper) paper.className = `card tx-paper tx-edit cat-${cat.dataset.cat}`;
+      scheduleSave();
+      return;
+    }
+    const para = e.target.closest('.tx-body.cram p[data-p]');
+    if (para) {
+      const i = Number(para.dataset.p);
+      if (revealed.has(i)) revealed.delete(i); else revealed.add(i);
+      para.classList.toggle('shown', revealed.has(i));
+      const o = L.$('#txOpened', el);
+      if (o) o.textContent = `${revealed.size} / ${L.$$('.tx-body p[data-p]', el).length}`;
+      return;
+    }
+    const b = e.target.closest('[data-tx]');
+    if (!b) return;
+    const act = b.dataset.tx;
+    if (act === 'finish') {
+      flush();
+      location.hash = curId ? '#texts?id=' + enc(curId) : '#texts';
+      return;
+    }
+    const x = curId && L.textById(curId);
+    if (!x) return;
+    if (act === 'font-' || act === 'font+') {
+      fontSize = Math.max(14, Math.min(28, fontSize + (act === 'font+' ? 2 : -2)));
+      L.store('textFont', fontSize);
+      const body = L.$('.tx-body', el);
+      if (body) body.style.fontSize = fontSize + 'px';
+    } else if (act === 'cram') {
+      cram = !cram;
+      revealed.clear();
+      stopReading();
+      renderReader(x);
+    } else if (act === 'reveal' || act === 'hide') {
+      revealed.clear();
+      if (act === 'reveal') paras(x.body).forEach((_, i) => revealed.add(i));
+      renderReader(x);
+    } else if (act === 'read') {
+      readAloud(x);
+    } else if (act === 'copy') {
+      L.copy(x.body);
+    } else if (act === 'pin') {
+      L.updateText(x.id, { pinned: !x.pinned });
+      L.toast(x.pinned ? 'Закреплён сверху списка 📌' : 'Откреплён', 'ok', 2000);
+      renderReader(x);
+    } else if (act === 'done') {
+      L.updateText(x.id, { reads: x.reads + 1, lastRead: new Date().toISOString() });
+      L.bump('texts');
+      L.toast(`Отлично! Повторено ${x.reads} ${L.plural(x.reads, ['раз', 'раза', 'раз'])} 💪`, 'ok', 3000);
+      if (cram) revealed.clear();
+      renderReader(x);
+    } else if (act === 'delete') {
+      if (!(await L.confirm(`Удалить текст «${L.textTitle(x)}»? Он пропадёт на всех устройствах.`, { ok: 'Удалить', danger: true, title: 'Удалить текст?' }))) return;
+      stopReading();
+      const gone = L.deleteText(x.id);
+      location.hash = '#texts';
+      L.toast('Текст удалён', 'ok', 6000, { label: 'Вернуть', onClick: () => { L.restoreText(gone); location.hash = '#texts?id=' + enc(gone.id); } });
+    }
+  }
+
+  L.views.texts = { mount, show };
+})();
+
 /* ===== js/view-settings.js ===== */
 /* Lingua · Настройки: ИИ (Gemini / OpenAI), переводчик, языки, озвучка, карточки, тема, данные */
 (function () {
@@ -3345,7 +3825,7 @@
 
       <section class="card">
         <h2>${L.icon('download')} Данные</h2>
-        <p class="hint">Записей: <b>${L.state.notes.length}</b> · чатов: <b>${L.state.threads.length}</b> · сообщений в чатах: <b>${msgs}</b> · занято ≈ <b>${Math.ceil(bytes / 1024)} КБ</b> из ~5 000 КБ.<br>
+        <p class="hint">Записей: <b>${L.state.notes.length}</b> · текстов: <b>${L.state.texts.length}</b> · чатов: <b>${L.state.threads.length}</b> · сообщений в чатах: <b>${msgs}</b> · занято ≈ <b>${Math.ceil(bytes / 1024)} КБ</b> из ~5 000 КБ.<br>
           Данные живут в этом браузере. Если очистить «данные сайтов» в браузере — записи пропадут, поэтому раз в неделю скачивай копию.</p>
         <div class="row">
           <button type="button" class="btn" data-act="export">${L.icon('download')}Скачать резервную копию</button>
@@ -3423,7 +3903,7 @@
   function exportData() {
     const settings = Object.assign({}, L.state.settings, { geminiKey: '', openaiKey: '' });
     // app: 'lingua' — внутреннее имя формата, его не меняем, чтобы старые и новые копии читались одинаково
-    const data = { app: 'lingua', version: 2, exported: new Date().toISOString(), notes: L.state.notes, threads: L.state.threads, threadsDeleted: L.state.threadsDeleted, stats: L.state.stats, history: L.state.history, settings };
+    const data = { app: 'lingua', version: 2, exported: new Date().toISOString(), notes: L.state.notes, texts: L.state.texts, textsDeleted: L.state.textsDeleted, threads: L.state.threads, threadsDeleted: L.state.threadsDeleted, stats: L.state.stats, history: L.state.history, settings };
     L.download(`mercy-backup-${L.today()}.json`, JSON.stringify(data, null, 1));
     L.toast('Копия скачана (ключи в неё не попадают)', 'ok', 4000);
   }
@@ -3451,6 +3931,15 @@
     });
     // чаты: новый формат (threads) и старый (chats по языкам) — объединяем с текущими, ничего не теряя
     L.setThreads(L.mergeThreads([L.state.threads, data.threads, L.legacyThreads(data.chats, data.chatCleared)], L.state.threadsDeleted));
+    // тексты для зубрёжки: добавляем новые, обновляем, если в копии свежее
+    (Array.isArray(data.texts) ? data.texts : []).forEach((raw) => {
+      if (!raw || !raw.id || L.state.textsDeleted[raw.id]) return;
+      const x = L.canonText(raw);
+      const ex = L.textById(x.id);
+      if (!ex) L.state.texts.push(x);
+      else if (x.updated > ex.updated) Object.assign(ex, x);
+    });
+    L.saveTexts();
     L.saveNotes();
     L.saveStats();
     L.saveChats();
@@ -3619,7 +4108,10 @@
         <button type="button" class="icon-btn" data-wq="say" title="Послушать по-английски" aria-label="Послушать по-английски">${L.icon('speaker', 17)}</button>
         <button type="button" class="icon-btn" data-wq="save" title="Сохранить в блокнот" aria-label="Сохранить в блокнот">${L.icon('star', 17)}</button>
         <span class="grow"></span>
-        <button type="button" class="btn sm" data-wq="next">Следующая${L.icon('next', 15)}</button>
+        <span class="wisdom-nav">
+          <button type="button" class="btn sm" data-wq="prev" title="Предыдущая цитата">${L.icon('prev', 15)}Предыдущая</button>
+          <button type="button" class="btn sm" data-wq="next" title="Следующая цитата">Следующая${L.icon('next', 15)}</button>
+        </span>
       </div>
     </div>`;
   }
@@ -3634,6 +4126,7 @@
     const q = L.QUOTES[idx()];
     const clean = (s) => s.replace(/^…\s*/, '').replace(/\s*…$/, '');
     if (b.dataset.wq === 'next') step(1);
+    else if (b.dataset.wq === 'prev') step(-1);
     else if (b.dataset.wq === 'say') L.speech.speak(clean(q.en), 'en', { btn: b });
     else if (b.dataset.wq === 'save') {
       L.editNote(null, {
@@ -3661,7 +4154,7 @@
 (function () {
   'use strict';
   const L = window.L;
-  const NAMES = ['home', 'translate', 'notes', 'review', 'tutor', 'settings'];
+  const NAMES = ['home', 'translate', 'notes', 'review', 'tutor', 'texts', 'settings'];
   const mounted = {};
 
   L.applyTheme = function () {
@@ -3678,9 +4171,15 @@
     const b = document.getElementById('navDue');
     b.hidden = !n;
     b.textContent = n > 99 ? '99+' : String(n);
+    // серия дней — наверху, под MERCY
     const st = L.streak();
+    const todayOn = L.dayActive(L.today());
+    document.getElementById('navStreak').innerHTML =
+      `<span class="streak-ico">${L.icon('flame', 20)}</span><span class="streak-txt"><b>${st}</b> ${L.plural(st, ['день', 'дня', 'дней'])} подряд` +
+      `<small>${todayOn ? 'сегодня засчитано ✓' : 'позанимайся сегодня'}</small></span>`;
+    document.getElementById('navStreak').classList.toggle('today', todayOn);
+    // ИИ и синхронизация — внизу, над «Настройками»
     document.getElementById('navFoot').innerHTML =
-      `<div class="row">${L.icon('flame', 18)}<b>${st}</b> ${L.plural(st, ['день', 'дня', 'дней'])} подряд</div>` +
       `<div class="hint">${L.ai.ready() ? 'ИИ: ' + L.esc(L.ai.name()) : 'ИИ не подключён'}</div>` +
       (L.sync.enabled() ? `<div class="hint">☁ ${L.esc(L.sync.label())}</div>` : '');
   };
