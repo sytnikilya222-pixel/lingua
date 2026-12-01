@@ -1,4 +1,4 @@
-/* Lingua 20261201-113727 — собранный файл. Не редактируй: исходники лежат в папке js/ */
+/* Lingua 20261201-115907 — собранный файл. Не редактируй: исходники лежат в папке js/ */
 
 /* ===== js/core.js ===== */
 /* Lingua · core — состояние, хранилище, утилиты и общие элементы интерфейса */
@@ -111,6 +111,8 @@
     autoSpeak: true,
     newPerDay: 15,
     theme: 'dark', // dark | light | auto
+    bg: 'none', // фон приложения (js/backgrounds.js)
+    bgDim: 0.35, // затемнение фона, 0…0.85
     tutorLang: 'pl',
     tutorThread: { de: '', en: '', pl: '' }, // открытый чат репетитора на каждом языке ('' — последний, 'new' — новый пустой)
     prefsUpdated: '', // когда менялись уровни/языки — для синхронизации между устройствами
@@ -1770,7 +1772,7 @@
 
     el.innerHTML = `
       <div class="mobile-top">
-        <a class="mobile-brand" href="#home" aria-label="MERCY"><img src="icon.svg" alt="" width="30" height="30"><span class="brand-name">MERCY</span></a>
+        <a class="mobile-brand" href="#home" aria-label="MERCY"><img src="logo-256.png" alt="" width="30" height="30"><span class="brand-name">MERCY</span></a>
         <span class="mobile-streak ${L.dayActive(L.today()) ? 'today' : ''}" title="Дней подряд">${L.icon('flame', 16)}<b>${streak}</b></span>
         <span class="grow"></span>
         <a class="icon-btn mobile-gear" href="#settings" title="Настройки" aria-label="Настройки">${L.icon('settings', 20)}</a>
@@ -3983,6 +3985,11 @@
         L.state.settings.rate = Number(e.target.value);
         L.$('#sRateVal', el).textContent = Number(e.target.value).toFixed(2) + '×';
         L.saveSettings();
+      } else if (e.target.id === 'sBgDim') {
+        L.state.settings.bgDim = Number(e.target.value);
+        L.$('#sBgDimVal', el).textContent = Math.round(Number(e.target.value) * 100) + '%';
+        L.applyBg();
+        L.saveSettings();
       }
     });
     L.on('voices', () => { if (!el.hidden) renderVoices(); });
@@ -4174,6 +4181,13 @@
           <button type="button" data-th="light" class="${s.theme === 'light' ? 'on' : ''}">Светлая</button>
           <button type="button" data-th="auto" class="${s.theme === 'auto' ? 'on' : ''}">Как в системе</button>
         </div>
+        <div class="bg-head"><b>Фон</b><span class="hint">нажми, чтобы поставить</span></div>
+        <div class="bg-grid" id="sBg">
+          ${L.BGS.map((b) => `<button type="button" class="bg-tile ${s.bg === b.id ? 'on' : ''} ${b.make ? '' : 'none'}" data-bg="${b.id}" title="${L.esc(b.name)}"
+            style="${b.make ? L.esc('background-image:' + L.bgUrl(b.id)) : ''}"><span>${L.esc(b.name)}</span>${s.bg === b.id ? `<i>${L.icon('check', 14)}</i>` : ''}</button>`).join('')}
+        </div>
+        <div class="set-row" id="sBgDimRow" ${s.bg === 'none' ? 'hidden' : ''}><span class="grow">Затемнение фона <b id="sBgDimVal">${Math.round((Number(s.bgDim) || 0) * 100)}%</b><br><span class="hint">Больше — текст читается легче</span></span>
+          <input type="range" id="sBgDim" min="0" max="0.8" step="0.05" value="${Number(s.bgDim) || 0}" style="max-width:240px"></div>
       </section>
 
       <section class="card">
@@ -4312,6 +4326,21 @@
   function onClick(e) {
     const prov = e.target.closest('[data-prov]');
     if (prov) { L.state.settings.provider = prov.dataset.prov; L.saveSettings(); render(); L.updateNav(); return; }
+    const bg = e.target.closest('[data-bg]');
+    if (bg) {
+      L.state.settings.bg = bg.dataset.bg;
+      L.saveSettings();
+      L.applyBg();
+      L.$$('#sBg .bg-tile', el).forEach((t) => {
+        const on = t === bg;
+        t.classList.toggle('on', on);
+        const i = t.querySelector('i');
+        if (on && !i) t.insertAdjacentHTML('beforeend', `<i>${L.icon('check', 14)}</i>`);
+        if (!on && i) i.remove();
+      });
+      L.$('#sBgDimRow', el).hidden = bg.dataset.bg === 'none';
+      return;
+    }
     const th = e.target.closest('[data-th]');
     if (th) {
       L.state.settings.theme = th.dataset.th;
@@ -4502,6 +4531,259 @@
   };
 })();
 
+/* ===== js/backgrounds.js ===== */
+/* MERCY · фоны приложения (Настройки → Оформление → Фон).
+   Все фоны нарисованы кодом (SVG) — свои, в стиле примеров пользователя: город, неоновая волна, абстрактные линии,
+   полигоны, эквалайзер, фиолетовый свет, сеть, «матрица», плексус, плюс минималистичные. Без чужих картинок и без интернета. */
+(function () {
+  'use strict';
+  const L = window.L;
+  const W = 1600, H = 1000;
+
+  // Повторяемый «случай»: один и тот же фон рисуется одинаково
+  const rng = (seed) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const f = (n) => Math.round(n * 10) / 10;
+  const svg = (defs, body, bg) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice"><defs>${defs}</defs>${bg ? `<rect width="${W}" height="${H}" fill="${bg}"/>` : ''}${body}</svg>`;
+  // «Свечение» без фильтров: одна линия несколько раз — от широкой и прозрачной к тонкой и яркой
+  const glow = (d, stroke, k = 1) => [[16, 0.05], [8, 0.1], [3.5, 0.3], [1.3, 0.95]].map(([w, o]) => `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${w * k}" stroke-opacity="${o}" stroke-linecap="round"/>`).join('');
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const mix = (c1, c2, t) => {
+    const p = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+    const a = p(c1), b = p(c2);
+    return '#' + a.map((v, i) => Math.round(lerp(v, b[i], t)).toString(16).padStart(2, '0')).join('');
+  };
+
+  /* ---------- Фоны в стиле примеров ---------- */
+  function city() {
+    const r = rng(7);
+    let b = '';
+    let x = -20;
+    while (x < 1250) {
+      const w = 34 + r() * 70, h = (x > 380 && x < 980 ? 200 : 90) + r() * (x > 380 && x < 980 ? 330 : 190);
+      b += `<rect x="${f(x)}" y="${f(H - h)}" width="${f(w)}" height="${f(h)}"/>`;
+      if (r() < 0.3) b += `<rect x="${f(x + w / 2 - 2)}" y="${f(H - h - 40 - r() * 50)}" width="4" height="${f(90)}"/>`;
+      if (r() < 0.35) b += `<rect x="${f(x + 6)}" y="${f(H - h - 18)}" width="${f(w - 12)}" height="20"/>`;
+      x += w + (r() < 0.25 ? 10 + r() * 30 : 2);
+    }
+    let lights = '';
+    for (let i = 0; i < 160; i++) lights += `<rect x="${f(r() * 1200)}" y="${f(H - 40 - r() * 380)}" width="3" height="4" fill="#9ad8ff" opacity="${f(r() * 0.35)}"/>`;
+    return svg(
+      `<radialGradient id="g" cx="0.12" cy="0.05" r="1.15"><stop offset="0" stop-color="#5fd0ff"/><stop offset="0.35" stop-color="#1f8fd0"/><stop offset="0.75" stop-color="#0b4a7c"/><stop offset="1" stop-color="#05213d"/></radialGradient>
+       <linearGradient id="h" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fdcff" stop-opacity="0"/><stop offset="1" stop-color="#7fdcff" stop-opacity="0.18"/></linearGradient>`,
+      `<rect width="${W}" height="${H}" fill="url(#g)"/><rect y="520" width="${W}" height="480" fill="url(#h)"/><g fill="#030a14">${b}</g>${lights}`,
+    );
+  }
+
+  function neonWave() {
+    const r = rng(11);
+    let lines = '';
+    for (let i = 0; i < 14; i++) {
+      const o = i * 11;
+      lines += glow(`M -80 ${900 - o} C 360 ${640 - o * 1.3}, 900 ${560 - o}, 1700 ${420 + o * 0.5}`, 'url(#rb)', i === 6 ? 2 : i % 3 === 0 ? 1.1 : 0.7);
+    }
+    let sparks = '';
+    for (let i = 0; i < 70; i++) {
+      const x = 850 + r() * 750, y = 250 + r() * 420, s = 1 + r() * 4;
+      sparks += `<circle cx="${f(x)}" cy="${f(y)}" r="${f(s)}" fill="${r() < 0.5 ? '#ff9a3c' : '#ff4fa3'}" opacity="${f(0.3 + r() * 0.7)}"/>`;
+    }
+    return svg(
+      `<radialGradient id="g" cx="0.5" cy="1" r="0.9"><stop offset="0" stop-color="#0e2a5c"/><stop offset="1" stop-color="#03040b"/></radialGradient>
+       <linearGradient id="rb" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${W}" y2="0"><stop offset="0" stop-color="#22e07a"/><stop offset="0.35" stop-color="#22c8ff"/><stop offset="0.6" stop-color="#5b5bff"/><stop offset="0.8" stop-color="#ff3fa8"/><stop offset="1" stop-color="#ffa23a"/></linearGradient>
+       <radialGradient id="p" cx="0.5" cy="0.5" r="0.5"><stop offset="0.93" stop-color="#050816"/><stop offset="1" stop-color="#1b3a7a"/></radialGradient>`,
+      `<rect width="${W}" height="${H}" fill="url(#g)"/>${lines}<circle cx="820" cy="1560" r="900" fill="url(#p)"/>${sparks}`,
+    );
+  }
+
+  function abstractBlue() {
+    const cols = ['#ff5fd1', '#b06bff', '#4fc3ff', '#ffd36b', '#7a7dff', '#ff8fb0'];
+    let lines = '';
+    cols.forEach((c, i) => {
+      const o = i * 26;
+      lines += glow(`M 420 ${1060 - o * 0.4} C 900 ${930 - o}, 1250 ${640 - o * 1.2}, 1700 ${-40 + o * 1.5}`, c, i === 1 ? 1.2 : 0.75);
+    });
+    lines += glow('M 380 1040 C 900 1000, 1300 900, 1700 760', '#4fc3ff', 0.6);
+    return svg(
+      `<linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1f6e"/><stop offset="0.55" stop-color="#0a1550"/><stop offset="1" stop-color="#050a2a"/></linearGradient>
+       <radialGradient id="l" cx="0.8" cy="0.45" r="0.5"><stop offset="0" stop-color="#5b3bff" stop-opacity="0.35"/><stop offset="1" stop-color="#5b3bff" stop-opacity="0"/></radialGradient>`,
+      `<rect width="${W}" height="${H}" fill="url(#g)"/><rect width="${W}" height="${H}" fill="url(#l)"/>${lines}`,
+    );
+  }
+
+  function lowPoly() {
+    const r = rng(23), cols = 12, rows = 8, cw = W / (cols - 1), ch = H / (rows - 1);
+    const pts = [];
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const edgeX = i === 0 || i === cols - 1, edgeY = j === 0 || j === rows - 1;
+      pts.push([i * cw + (edgeX ? 0 : (r() - 0.5) * cw * 0.8), j * ch + (edgeY ? 0 : (r() - 0.5) * ch * 0.8)]);
+    }
+    const P = (i, j) => pts[j * cols + i];
+    let tri = '';
+    const fill = (a, b, c) => {
+      const cx = (a[0] + b[0] + c[0]) / 3, cy = (a[1] + b[1] + c[1]) / 3;
+      const t = Math.min(1, Math.max(0, (cx / W) * 0.7 + (cy / H) * 0.3));
+      const base = mix('#3b9be0', '#7a5fd6', t);
+      const light = mix(base, r() < 0.5 ? '#ffffff' : '#0a1640', 0.08 + r() * 0.16);
+      tri += `<polygon points="${f(a[0])},${f(a[1])} ${f(b[0])},${f(b[1])} ${f(c[0])},${f(c[1])}" fill="${light}" stroke="${light}" stroke-width="0.8"/>`;
+    };
+    for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
+      fill(P(i, j), P(i + 1, j), P(i, j + 1));
+      fill(P(i + 1, j), P(i + 1, j + 1), P(i, j + 1));
+    }
+    return svg('', tri, '#4a7fd8');
+  }
+
+  function equalizer() {
+    const r = rng(5);
+    let bars = '';
+    const n = 70, bw = 9, gap = 6, total = n * (bw + gap), x0 = (W - total) / 2, base = 720;
+    for (let i = 0; i < n; i++) {
+      const t = i / (n - 1);
+      const env = Math.exp(-Math.pow((t - 0.55) * 3.2, 2));
+      const h = 30 + env * 380 * (0.55 + r() * 0.6);
+      const x = x0 + i * (bw + gap);
+      bars += `<rect x="${f(x)}" y="${f(base - h)}" width="${bw}" height="${f(h)}" fill="url(#bar)"/>`;
+      bars += `<rect x="${f(x)}" y="${base + 4}" width="${bw}" height="${f(h * 0.45)}" fill="url(#ref)"/>`;
+      if (r() < 0.5) bars += `<rect x="${f(x)}" y="${f(base - h - 10 - r() * 20)}" width="${bw}" height="3" fill="#cfd3dc" opacity="0.5"/>`;
+    }
+    let grid = '';
+    for (let x = 0; x <= W; x += 40) grid += `<path d="M${x} 0V${H}" stroke="#ffffff" stroke-opacity="0.025"/>`;
+    return svg(
+      `<radialGradient id="g" cx="0.5" cy="0.6" r="0.75"><stop offset="0" stop-color="#2a2d33"/><stop offset="1" stop-color="#060708"/></radialGradient>
+       <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9ecf2"/><stop offset="1" stop-color="#5b606b"/></linearGradient>
+       <linearGradient id="ref" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a8f9a" stop-opacity="0.35"/><stop offset="1" stop-color="#8a8f9a" stop-opacity="0"/></linearGradient>`,
+      `<rect width="${W}" height="${H}" fill="url(#g)"/>${grid}${bars}`,
+    );
+  }
+
+  function purpleLight() {
+    let lines = '';
+    for (let i = 0; i < 16; i++) {
+      const o = i * 14, t = i / 15;
+      lines += glow(`M -80 ${380 + o * 1.6} C 320 ${120 + o}, 620 ${720 - o * 0.6}, 1000 ${480 - o * 0.4} S 1500 ${220 + o * 0.5}, 1700 ${260 + o * 0.9}`, mix('#ff6bd5', '#6ab8ff', t), i % 5 === 0 ? 0.9 : 0.45);
+    }
+    return svg(
+      `<radialGradient id="g" cx="0.35" cy="0.4" r="0.9"><stop offset="0" stop-color="#6a1fb3"/><stop offset="0.6" stop-color="#3a0b72"/><stop offset="1" stop-color="#14052b"/></radialGradient>`,
+      `<rect width="${W}" height="${H}" fill="url(#g)"/>${lines}`,
+    );
+  }
+
+  function plexus({ seed, bg, line1, line2, dots, orbs, band }) {
+    const r = rng(seed);
+    const pts = [];
+    for (let i = 0; i < 120; i++) {
+      const x = r() * W;
+      const y = band ? 520 + Math.sin(x / 260) * 150 + (r() - 0.5) * 380 : r() * H;
+      pts.push([x, y]);
+    }
+    let lines = '';
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) {
+      const d = Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
+      if (d < 150) lines += `<path d="M${f(pts[i][0])} ${f(pts[i][1])}L${f(pts[j][0])} ${f(pts[j][1])}" stroke="${r() < 0.5 ? line1 : line2}" stroke-opacity="${f(0.75 - d / 220)}" stroke-width="1"/>`;
+    }
+    let p = pts.map(([x, y]) => `<circle cx="${f(x)}" cy="${f(y)}" r="${f(1.2 + r() * 2)}" fill="${dots}"/>`).join('');
+    if (orbs) for (let i = 0; i < 14; i++) p += `<circle cx="${f(r() * W)}" cy="${f(r() * H)}" r="${f(3 + r() * 16)}" fill="${r() < 0.6 ? '#ff4f9a' : '#7b5cff'}" opacity="${f(0.4 + r() * 0.5)}"/>`;
+    return svg(`<radialGradient id="g" cx="0.6" cy="0.45" r="0.9"><stop offset="0" stop-color="${bg[0]}"/><stop offset="1" stop-color="${bg[1]}"/></radialGradient>`,
+      `<rect width="${W}" height="${H}" fill="url(#g)"/>${lines}${p}`);
+  }
+
+  function matrix() {
+    const r = rng(42);
+    let cols = '';
+    for (let x = 10; x < W; x += 20) {
+      for (let s = 0; s < 2; s++) {
+        if (r() < 0.3) continue;
+        const len = 8 + Math.floor(r() * 24), y0 = -100 + r() * H;
+        for (let k = 0; k < len; k++) {
+          const y = y0 + k * 17;
+          if (y < 0 || y > H) continue;
+          const head = k === len - 1;
+          cols += `<rect x="${x}" y="${f(y)}" width="${head ? 5 : 4}" height="${head ? 11 : 7}" rx="1" fill="${head ? '#d4ffe0' : '#2ee66b'}" opacity="${f(head ? 1 : 0.12 + (k / len) * 0.7)}"/>`;
+        }
+      }
+    }
+    return svg(`<radialGradient id="g" cx="0.5" cy="0.4" r="0.9"><stop offset="0" stop-color="#06140b"/><stop offset="1" stop-color="#010302"/></radialGradient>`,
+      `<rect width="${W}" height="${H}" fill="url(#g)"/>${cols}`);
+  }
+
+  /* ---------- Минималистичные (от меня) ---------- */
+  const aurora = () => svg(
+    ['#7b5cff', '#18c7b3', '#3b6dff', '#c04bff'].map((c, i) => `<radialGradient id="a${i}"><stop offset="0" stop-color="${c}" stop-opacity="0.5"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`).join(''),
+    `<ellipse cx="380" cy="260" rx="620" ry="380" fill="url(#a0)"/><ellipse cx="1250" cy="380" rx="560" ry="360" fill="url(#a1)"/><ellipse cx="900" cy="900" rx="700" ry="380" fill="url(#a2)"/><ellipse cx="1500" cy="950" rx="420" ry="300" fill="url(#a3)"/>`,
+    '#0a0b16',
+  );
+  const dots = () => svg(
+    `<pattern id="d" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.6" fill="#ffffff" fill-opacity="0.2"/></pattern>
+     <radialGradient id="v" cx="0.5" cy="0.4" r="0.85"><stop offset="0.5" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.7"/></radialGradient>`,
+    `<rect width="${W}" height="${H}" fill="url(#d)"/><rect width="${W}" height="${H}" fill="url(#v)"/>`,
+    '#11131c',
+  );
+  const sunset = () => svg(
+    `<linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#140c2e"/><stop offset="0.55" stop-color="#5a2373"/><stop offset="0.85" stop-color="#d9506b"/><stop offset="1" stop-color="#ff9a5a"/></linearGradient>
+     <radialGradient id="s"><stop offset="0" stop-color="#ffd19a" stop-opacity="0.9"/><stop offset="1" stop-color="#ffd19a" stop-opacity="0"/></radialGradient>`,
+    `<rect width="${W}" height="${H}" fill="url(#g)"/><circle cx="1100" cy="860" r="260" fill="url(#s)"/><path d="M0 900H${W}" stroke="#fff" stroke-opacity="0.12"/>`,
+  );
+  function topo() {
+    let l = '';
+    for (let i = 0; i < 34; i++) {
+      const y = -100 + i * 36;
+      l += `<path d="M -50 ${y} C 300 ${y - 80 + (i % 5) * 20}, 600 ${y + 120}, 900 ${y + 20} S 1400 ${y - 140}, 1700 ${y + 40}" fill="none" stroke="#8b7cf6" stroke-opacity="${f(0.14 + (i % 4) * 0.06)}" stroke-width="1.4"/>`;
+    }
+    return svg('', l, '#0d0f1a');
+  }
+  function stars() {
+    const r = rng(99);
+    let s = '';
+    for (let i = 0; i < 420; i++) s += `<circle cx="${f(r() * W)}" cy="${f(r() * H)}" r="${f(r() < 0.93 ? 0.6 + r() * 0.9 : 1.6 + r() * 1.2)}" fill="#fff" opacity="${f(0.2 + r() * 0.8)}"/>`;
+    return svg(`<linearGradient id="m" x1="0" y1="1" x2="1" y2="0"><stop offset="0.3" stop-color="#6a5cff" stop-opacity="0"/><stop offset="0.5" stop-color="#6a5cff" stop-opacity="0.16"/><stop offset="0.7" stop-color="#6a5cff" stop-opacity="0"/></linearGradient>`,
+      `<rect width="${W}" height="${H}" fill="url(#m)"/>${s}`, '#04050c');
+  }
+  const graphite = () => svg(
+    `<pattern id="p" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V14" stroke="#fff" stroke-opacity="0.035" stroke-width="2"/></pattern>
+     <radialGradient id="v" cx="0.5" cy="0.35" r="0.9"><stop offset="0" stop-color="#2b2e36"/><stop offset="1" stop-color="#0b0c0f"/></radialGradient>`,
+    `<rect width="${W}" height="${H}" fill="url(#v)"/><rect width="${W}" height="${H}" fill="url(#p)"/>`,
+  );
+  const midnight = () => svg(`<linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a1660"/><stop offset="0.55" stop-color="#120a2c"/><stop offset="1" stop-color="#05040b"/></linearGradient>`,
+    `<rect width="${W}" height="${H}" fill="url(#g)"/>`);
+
+  L.BGS = [
+    { id: 'none', name: 'Без фона' },
+    { id: 'city', name: 'Ночной город', make: city },
+    { id: 'neon', name: 'Неоновая волна', make: neonWave },
+    { id: 'abstract', name: 'Синие линии', make: abstractBlue },
+    { id: 'poly', name: 'Полигоны', make: lowPoly },
+    { id: 'eq', name: 'Эквалайзер', make: equalizer },
+    { id: 'purple', name: 'Фиолетовый свет', make: purpleLight },
+    { id: 'net', name: 'Сеть', make: () => plexus({ seed: 3, bg: ['#11163a', '#04050f'], line1: '#5b7cff', line2: '#a35bff', dots: '#9fb4ff', orbs: true, band: true }) },
+    { id: 'matrix', name: 'Матрица', make: matrix },
+    { id: 'plexus', name: 'Плексус', make: () => plexus({ seed: 8, bg: ['#26223a', '#0f0d18'], line1: '#e8e6f5', line2: '#a9a3c9', dots: '#ffffff', orbs: false, band: false }) },
+    { id: 'aurora', name: 'Сияние', make: aurora, mini: true },
+    { id: 'midnight', name: 'Полночь', make: midnight, mini: true },
+    { id: 'dots', name: 'Точки', make: dots, mini: true },
+    { id: 'topo', name: 'Линии', make: topo, mini: true },
+    { id: 'stars', name: 'Звёзды', make: stars, mini: true },
+    { id: 'sunset', name: 'Закат', make: sunset, mini: true },
+    { id: 'graphite', name: 'Графит', make: graphite, mini: true },
+  ];
+
+  const cache = {};
+  L.bgUrl = (id) => {
+    const b = L.BGS.find((x) => x.id === id);
+    if (!b || !b.make) return '';
+    if (!cache[id]) cache[id] = 'url("data:image/svg+xml,' + encodeURIComponent(b.make()) + '")';
+    return cache[id];
+  };
+
+  // Ставит выбранный фон. Затемнение — чтобы текст на карточках хорошо читался.
+  L.applyBg = function () {
+    const s = L.state.settings;
+    const url = L.bgUrl(s.bg);
+    const root = document.documentElement;
+    root.classList.toggle('has-bg', !!url);
+    root.style.setProperty('--app-bg', url || 'none');
+    root.style.setProperty('--bg-dim', String(Math.max(0, Math.min(0.85, Number(s.bgDim) || 0))));
+  };
+})();
+
 /* ===== js/main.js ===== */
 /* MERCY (бывшая Lingua) · запуск: навигация по разделам, тема, значки в меню */
 (function () {
@@ -4560,6 +4842,7 @@
   function init() {
     L.$$('[data-icon]').forEach((s) => { s.innerHTML = L.icon(s.dataset.icon, 20); });
     L.applyTheme();
+    L.applyBg();
     matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (L.state.settings.theme === 'auto') L.applyTheme(); });
     L.speech.init();
     L.on('notes', L.updateNav);

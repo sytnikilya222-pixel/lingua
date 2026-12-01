@@ -281,6 +281,59 @@ code { font-family: var(--mono); font-size: 0.9em; }
   }
 }
 
+/* ---------- Фон приложения (Настройки → Оформление → Фон) ---------- */
+.app-bg { display: none; }
+.has-bg .app-bg {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: #05060a var(--app-bg) center / cover no-repeat;
+}
+.has-bg .app-bg::after { content: ""; position: absolute; inset: 0; background: rgba(4, 5, 10, var(--bg-dim, 0.35)); }
+.has-bg body { background: #05060a; }
+/* поверх картинки — полупрозрачные панели с размытием, чтобы фон было видно, а текст читался */
+.has-bg .nav { background: color-mix(in srgb, var(--bg-nav) 70%, transparent); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+.has-bg .card, .has-bg .qa, .has-bg .note, .has-bg .tx-card, .has-bg .threads, .has-bg .nav-foot, .has-bg .capture-card {
+  background-color: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.has-bg .banner { backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.has-bg .page-head h1, .has-bg .page-head .sub, .has-bg .tx-section-title { text-shadow: 0 1px 12px rgba(0, 0, 0, 0.55); }
+:root[data-theme="light"].has-bg .page-head h1 { color: #fff; }
+:root[data-theme="light"].has-bg .page-head .sub, :root[data-theme="light"].has-bg .tx-section-title { color: rgba(255, 255, 255, 0.85); }
+.bg-head { display: flex; align-items: baseline; gap: 10px; margin: 18px 0 10px; }
+.bg-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.bg-tile {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 2px solid var(--border);
+  background: var(--surface-2) center / cover no-repeat;
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.bg-tile:hover { transform: translateY(-2px); border-color: var(--border-strong); }
+.bg-tile.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.bg-tile.none { background: repeating-linear-gradient(45deg, var(--surface-2) 0 10px, var(--surface-3) 10px 20px); }
+.bg-tile span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 14px 8px 6px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+}
+.bg-tile.none span { background: none; color: var(--muted); }
+.bg-tile i { position: absolute; top: 6px; right: 6px; display: inline-flex; padding: 3px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+
 /* ---------- Заголовки страниц ---------- */
 .page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px 16px; margin-bottom: 20px; }
 .page-head h1 { margin: 0; font-size: 28px; letter-spacing: -0.3px; }
