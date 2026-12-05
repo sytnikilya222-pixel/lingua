@@ -1,8 +1,8 @@
 /* MERCY (бывшая Lingua) · service worker: приложение открывается без интернета (когда оно на сайте, а не из файла).
    Сначала сеть, при её отсутствии — копия из кэша. Запросы к ИИ не трогаем. */
-const CACHE = 'lingua-20261205-141357';
+const CACHE = 'lingua-20261205-142726';
 const ASSETS = [
-  './', './index.html', './app.js?v=20261205-141357', './styles.css?v=20261205-141357', './logo-256.png', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
+  './', './index.html', './app.js?v=20261205-142726', './styles.css?v=20261205-142726', './logo-256.png', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (e) => {

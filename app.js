@@ -1,4 +1,4 @@
-/* Lingua 20261205-141357 — собранный файл. Не редактируй: исходники лежат в папке js/ */
+/* Lingua 20261205-142726 — собранный файл. Не редактируй: исходники лежат в папке js/ */
 
 /* ===== js/core.js ===== */
 /* Lingua · core — состояние, хранилище, утилиты и общие элементы интерфейса */
@@ -4822,9 +4822,10 @@
 })();
 
 /* ===== js/music.js ===== */
-/* Polly · музыка для учёбы: встроенные видео YouTube вперемешку.
-   Файлы музыки на сайт не копируются (авторские права) — играет сам YouTube,
-   каждый раз случайный трек и случайное место. Плеер живёт поверх всех разделов, музыка не прерывается. */
+/* Polly · музыка для учёбы: встроенные видео YouTube.
+   ◀ ▶ — сменить трек, «🔀 Перемешать» — другое случайное место в ТЕКУЩЕМ треке.
+   Файлы музыки на сайт не копируются (авторские права) — играет сам YouTube.
+   Плеер живёт поверх всех разделов, музыка не прерывается при переходах. */
 (function () {
   'use strict';
   const L = window.L;
@@ -4832,22 +4833,18 @@
     { id: '_rVFi0u8lIo', len: 3600, title: '«What Is Left of Me?» — Until I Fade' },
     { id: 'mQoJXb816E4', len: 8881, title: '«maybe winter feels less lonely when the snow keeps falling…» — yoru' },
   ];
-  let wrap, frame, label, open = false, last = -1;
+  let wrap, frame, label, open = false;
+  let cur = Math.floor(Math.random() * TRACKS.length);   // первый трек — случайный
 
-  function pick() {
-    // случайный трек, по возможности не тот же, что играл только что
-    let i = Math.floor(Math.random() * TRACKS.length);
-    if (TRACKS.length > 1 && i === last) i = (i + 1) % TRACKS.length;
-    last = i;
-    const t = TRACKS[i];
-    return { t, start: Math.floor(Math.random() * Math.max(1, t.len - 300)) };
-  }
+  const randomStart = (t) => Math.floor(Math.random() * Math.max(1, t.len - 300));
   function play() {
-    const { t, start } = pick();
-    frame.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${t.id}?autoplay=1&start=${start}&loop=1&playlist=${t.id}&playsinline=1&rel=0" title="Музыка для учёбы" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
-    label.textContent = t.title;
+    const t = TRACKS[cur];
+    frame.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${t.id}?autoplay=1&start=${randomStart(t)}&loop=1&playlist=${t.id}&playsinline=1&rel=0" title="Музыка для учёбы" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
     wrap.classList.add('playing');
+    showTitle();
   }
+  function showTitle() { label.textContent = `Трек ${cur + 1} из ${TRACKS.length}: ${TRACKS[cur].title}`; }
+  function step(d) { cur = (cur + d + TRACKS.length) % TRACKS.length; play(); }
   function stop() { frame.innerHTML = ''; wrap.classList.remove('playing'); }
   function toggle() { open = !open; wrap.classList.toggle('open', open); }
 
@@ -4860,22 +4857,27 @@
           <button type="button" class="icon-btn" data-m="close" title="Свернуть" aria-label="Свернуть">✕</button></div>
         <div class="music-frame"></div>
         <div class="music-actions">
+          <button type="button" class="btn sm" data-m="prev" title="Предыдущий трек" aria-label="Предыдущий трек">◀</button>
           <button type="button" class="btn sm primary" data-m="play">▶ Включить</button>
-          <button type="button" class="btn sm" data-m="shuffle" title="Другой трек или другое место">🔀 Перемешать</button>
-          <button type="button" class="btn sm" data-m="stop">■ Стоп</button>
+          <button type="button" class="btn sm" data-m="next" title="Следующий трек" aria-label="Следующий трек">▶</button>
+          <button type="button" class="btn sm" data-m="shuffle" title="Другое место в этом же треке">🔀 Перемешать</button>
+          <button type="button" class="btn sm" data-m="stop" title="Стоп" aria-label="Стоп">■</button>
         </div>
-        <p class="hint music-now">${TRACKS.length} трека с YouTube вперемешку, каждый раз с нового места.</p>
+        <p class="hint music-now"></p>
       </div>
       <button type="button" class="music-fab" data-m="toggle" title="Музыка для учёбы" aria-label="Музыка для учёбы">🎧</button>`;
     document.body.appendChild(wrap);
     frame = wrap.querySelector('.music-frame');
     label = wrap.querySelector('.music-now');
+    showTitle();
     wrap.addEventListener('click', (e) => {
       const b = e.target.closest('[data-m]');
       if (!b) return;
       const m = b.dataset.m;
       if (m === 'toggle' || m === 'close') toggle();
-      else if (m === 'play' || m === 'shuffle') play();
+      else if (m === 'play' || m === 'shuffle') play();   // перемешать = новое место в текущем треке
+      else if (m === 'prev') step(-1);
+      else if (m === 'next') step(1);
       else if (m === 'stop') stop();
     });
   }
