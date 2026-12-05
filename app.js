@@ -1,4 +1,4 @@
-/* Lingua 20261201-115907 — собранный файл. Не редактируй: исходники лежат в папке js/ */
+/* Lingua 20261205-141357 — собранный файл. Не редактируй: исходники лежат в папке js/ */
 
 /* ===== js/core.js ===== */
 /* Lingua · core — состояние, хранилище, утилиты и общие элементы интерфейса */
@@ -17,7 +17,13 @@
   L.ALL = ['ru', 'de', 'en', 'pl'];
   L.LEARN = ['de', 'en', 'pl'];
   L.LEVELS = ['A1', 'A2', 'B1', 'B2', 'C1'];
-  L.SITE_URL = 'https://sytnikilya222-pixel.github.io/lingua/';
+  // адрес сайта — тот, с которого открыто приложение (старый github.io или новый адрес Polly)
+  L.SITE_URL = /^https?:$/.test(location.protocol)
+    ? location.origin + location.pathname.replace(/[^/]*$/, '')
+    : 'https://sytnikilya222-pixel.github.io/lingua/';
+  // посредник ИИ: с кодом приглашения друзья пользуются ИИ без своего ключа (ключ спрятан на сервере)
+  // на Cloudflare Pages посредник живёт по тому же адресу (_worker.js), на старом github.io его нет
+  L.PROXY_URL = /\.pages\.dev$/.test(location.hostname) ? location.origin : '';
   L.isFileCopy = () => location.protocol === 'file:';
 
   /* ---------- Мелочи ---------- */
@@ -95,6 +101,7 @@
   const DEFAULT_SETTINGS = {
     provider: 'gemini',
     geminiKey: '',
+    invite: '',
     geminiModel: '',
     geminiModels: [],
     openaiKey: '',
@@ -111,8 +118,8 @@
     autoSpeak: true,
     newPerDay: 15,
     theme: 'dark', // dark | light | auto
-    bg: 'none', // фон приложения (js/backgrounds.js)
-    bgDim: 0.35, // затемнение фона, 0…0.85
+    bg: 'topo', // фон приложения (js/backgrounds.js); по умолчанию «Линии» — как у Илюхи
+    bgDim: 0, // затемнение фона, 0…0.85
     tutorLang: 'pl',
     tutorThread: { de: '', en: '', pl: '' }, // открытый чат репетитора на каждом языке ('' — последний, 'new' — новый пустой)
     prefsUpdated: '', // когда менялись уровни/языки — для синхронизации между устройствами
@@ -267,7 +274,7 @@
   } else {
     // Первый запуск новой версии: переносим старые чаты (lingua.chats) — сам старый ключ не трогаем, он остаётся копией
     L.state.threads = L.mergeThreads([L.legacyThreads(L.load('chats', {}), L.load('chatCleared', {}))], L.state.threadsDeleted);
-    try { localStorage.setItem(PREFIX + 'threads', JSON.stringify(L.state.threads)); } catch (e) { console.warn('MERCY: чаты не перенеслись', e); }
+    try { localStorage.setItem(PREFIX + 'threads', JSON.stringify(L.state.threads)); } catch (e) { console.warn('Polly: чаты не перенеслись', e); }
   }
 
   /* ---------- События ---------- */
@@ -756,12 +763,15 @@
 
   const ai = (L.ai = {});
   ai.name = (p) => ((p || S().provider) === 'openai' ? 'OpenAI' : 'Gemini');
+  // без своего ключа, но с кодом приглашения — ИИ идёт через посредника (общий ключ на сервере)
+  ai.viaInvite = () => { const s = S(); return s.provider !== 'openai' && !s.geminiKey && !!s.invite && !!L.PROXY_URL; };
   ai.ready = () => {
     const s = S();
-    return s.provider === 'openai' ? !!s.openaiKey : !!s.geminiKey;
+    return s.provider === 'openai' ? !!s.openaiKey : !!s.geminiKey || ai.viaInvite();
   };
   ai.model = (p) => {
     const s = S();
+    if ((p || s.provider) !== 'openai' && ai.viaInvite()) return 'gemini-flash-lite-latest';   // общий лимит — самая «щедрая» модель
     return (p || s.provider) === 'openai' ? s.openaiModel || 'gpt-5-mini' : s.geminiModel || 'gemini-flash-lite-latest';
   };
 
@@ -781,6 +791,7 @@
         : 'Лимит бесплатных запросов Gemini исчерпан. Подожди минуту; если кончился дневной лимит — он обнулится в 9:00 по Германии.'
           + (/lite/i.test(ai.model('gemini')) ? '' : ' В Настройках можно выбрать модель Flash-Lite — у неё лимит обычно больше.');
     }
+    if (m.includes('polly_invite')) return 'Код приглашения не подходит. Попроси у друга новую ссылку или вставь свой ключ Gemini (Настройки).';
     if (m.includes('api key not valid') || m.includes('api_key_invalid')) return 'Ключ Gemini не подходит. Скопируй его заново целиком (Настройки).';
     if (status === 401 || m.includes('invalid api key') || m.includes('incorrect api key')) return `Ключ ${P} не подходит или отозван. Проверь его в Настройках.`;
     if (status === 403) return `${P}: доступ запрещён${msg ? ' — ' + msg : ''}.`;
@@ -887,7 +898,7 @@
   /* ---------- Один общий вызов ИИ ---------- */
   ai.chat = async function (opts) {
     if (!ai.ready()) {
-      const e = new Error('ИИ не подключён. Открой «Настройки» и вставь ключ Gemini — это бесплатно.');
+      const e = new Error('ИИ не подключён. Открой «Настройки» и вставь код приглашения от друга или свой ключ Gemini — это бесплатно.');
       e.needSetup = true;
       throw e;
     }
@@ -912,12 +923,17 @@
       body.generationConfig.responseMimeType = 'application/json';
       if (schema) body.generationConfig.responseSchema = schema;
     }
-    const url = `${GEMINI}/models/${encodeURIComponent(ai.model('gemini'))}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
+    const proxy = ai.viaInvite();
+    const base = proxy ? L.PROXY_URL.replace(/\/$/, '') + '/v1beta' : GEMINI;
+    const url = `${base}/models/${encodeURIComponent(ai.model('gemini'))}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
+    const headers = proxy
+      ? { 'Content-Type': 'application/json', 'x-polly-invite': s.invite }
+      : { 'Content-Type': 'application/json', 'x-goog-api-key': s.geminiKey };
     let res;
     try {
       res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': s.geminiKey },
+        headers,
         body: JSON.stringify(body),
         signal,
       });
@@ -1772,7 +1788,7 @@
 
     el.innerHTML = `
       <div class="mobile-top">
-        <a class="mobile-brand" href="#home" aria-label="MERCY"><img src="logo-256.png" alt="" width="30" height="30"><span class="brand-name">MERCY</span></a>
+        <a class="mobile-brand" href="#home" aria-label="Polly"><img src="logo-256.png" alt="" width="30" height="30"><span class="brand-name">Polly</span></a>
         <span class="mobile-streak ${L.dayActive(L.today()) ? 'today' : ''}" title="Дней подряд">${L.icon('flame', 16)}<b>${streak}</b></span>
         <span class="grow"></span>
         <a class="icon-btn mobile-gear" href="#settings" title="Настройки" aria-label="Настройки">${L.icon('settings', 20)}</a>
@@ -2837,7 +2853,7 @@
 })();
 
 /* ===== js/view-tutor.js ===== */
-/* MERCY · Репетитор: несколько чатов на каждый язык (список сбоку, как в ChatGPT), задания, разбор ошибок */
+/* Polly · Репетитор: несколько чатов на каждый язык (список сбоку, как в ChatGPT), задания, разбор ошибок */
 (function () {
   'use strict';
   const L = window.L;
@@ -3253,7 +3269,7 @@
 })();
 
 /* ===== js/richtext.js ===== */
-/* MERCY · оформление текста для «Текстов»: шрифт, размер, жирный/курсив, цвет и маркер.
+/* Polly · оформление текста для «Текстов»: шрифт, размер, жирный/курсив, цвет и маркер.
    Редактор — contenteditable + document.execCommand (работает в Edge, Chrome и Safari на iPhone).
    Храним «чистый» HTML: только p, br, b, i, u, s, span, ul, ol, li и разрешённые стили.
    Цвета и шрифты записываются как переменные (var(--tc-red) и т. п.) — поэтому они хорошо видны и в тёмной, и в светлой теме. */
@@ -3573,7 +3589,7 @@
 })();
 
 /* ===== js/view-texts.js ===== */
-/* MERCY · Тексты: заготовки для зубрёжки перед собеседованием, встречей, термином или важным событием.
+/* Polly · Тексты: заготовки для зубрёжки перед собеседованием, встречей, термином или важным событием.
    Список → чтение (крупный шрифт, «Проверь себя» с размытыми абзацами, чтение вслух) → редактор (сохраняется сам). */
 (function () {
   'use strict';
@@ -4007,7 +4023,7 @@
   }
   function syncBlock() {
     const info = L.sync.info();
-    const tokenUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=' + encodeURIComponent('MERCY ' + deviceName());
+    const tokenUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=' + encodeURIComponent('Polly ' + deviceName());
     if (!L.sync.enabled()) {
       return `
         <p class="hint" style="margin-top:0">Записи, карточки, чаты и уровни будут одинаковыми на компьютере и телефоне. Хранятся в скрытом Gist в твоём GitHub — бесплатно.</p>
@@ -4086,8 +4102,23 @@
           <button type="button" class="btn sm danger" data-act="delkey" data-p="${p}">Удалить ключ</button></div>`
       : '';
   }
+  function inviteBlock(s) {
+    if (!L.PROXY_URL) return '';
+    if (s.invite) {
+      return `<div class="notice"><b>✅ ИИ работает по коду приглашения</b> — свой ключ не нужен.
+        <button type="button" class="btn sm" data-act="delinvite" style="margin-left:8px">Убрать код</button></div>
+        <p class="hint">Если ИИ пишет «лимит исчерпан» — общий лимит на сегодня кончился. Можно вставить свой бесплатный ключ ниже (по желанию).</p>`;
+    }
+    return `<div class="notice"><b>Есть код приглашения от друга?</b> Вставь его — и ИИ заработает сразу, без своего ключа.
+      <div class="key-row" style="margin-top:8px">
+        <input class="input" id="invite-code" placeholder="Код приглашения" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn primary" data-act="saveinvite">Сохранить</button>
+      </div></div>
+      <p class="hint">Или подключи свой бесплатный ключ Gemini:</p>`;
+  }
   function geminiBlock(s) {
     return `
+      ${inviteBlock(s)}
       <ol class="steps">
         <li>Открой <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> и войди своим Google-аккаунтом.</li>
         <li>Нажми <b>«Create API key»</b> (создать ключ). Карта не нужна.</li>
@@ -4278,7 +4309,7 @@
   async function importData(file) {
     let data;
     try { data = JSON.parse(await file.text()); } catch (e) { L.toast('Не получилось прочитать файл копии.', 'error'); return; }
-    if (!data || data.app !== 'lingua' || !Array.isArray(data.notes)) { L.toast('Это не резервная копия MERCY (Lingua).', 'error', 5000); return; }
+    if (!data || data.app !== 'lingua' || !Array.isArray(data.notes)) { L.toast('Это не резервная копия Polly (Lingua).', 'error', 5000); return; }
     const byId = new Map(L.state.notes.map((n) => [n.id, n]));
     let added = 0, updated = 0;
     for (const raw of data.notes) {
@@ -4315,7 +4346,7 @@
   }
   async function wipe() {
     const cloud = L.sync.enabled() ? ' Копия в GitHub останется: если снова подключишь синхронизацию, записи вернутся.' : '';
-    if (!(await L.confirm(`Удалить все данные MERCY в этом браузере? Пропадут ${L.state.notes.length} записей, карточки, чаты и ключи.${cloud}`, { ok: 'Удалить', danger: true }))) return;
+    if (!(await L.confirm(`Удалить все данные Polly в этом браузере? Пропадут ${L.state.notes.length} записей, карточки, чаты и ключи.${cloud}`, { ok: 'Удалить', danger: true }))) return;
     if (!(await L.confirm('Точно? Отменить будет нельзя. Если есть сомнения — сначала скачай резервную копию.', { ok: 'Да, удалить всё', danger: true, title: 'Последнее предупреждение' }))) return;
     Object.keys(localStorage).filter((k) => k.startsWith(L.PREFIX)).forEach((k) => localStorage.removeItem(k));
     location.hash = '#home';
@@ -4354,6 +4385,12 @@
     const act = b.dataset.act;
     const s = L.state.settings;
     if (act === 'savekey') saveKey(b.dataset.p, b);
+    else if (act === 'saveinvite') {
+      const v = (L.$('#invite-code', el).value || '').trim();
+      if (!v) { L.toast('Вставь код приглашения.', 'error', 3000); return; }
+      s.invite = v; L.saveSettings(); render(); L.updateNav();
+      L.toast('Код сохранён — ИИ работает без своего ключа ✅', 'ok', 3500);
+    } else if (act === 'delinvite') { s.invite = ''; L.saveSettings(); render(); L.updateNav(); }
     else if (act === 'syncconnect') connectSync(b);
     else if (act === 'syncnow') {
       b.disabled = true;
@@ -4397,7 +4434,7 @@
 })();
 
 /* ===== js/wisdom.js ===== */
-/* MERCY · Мудрость дня: цитата на английском + перевод на русский.
+/* Polly · Мудрость дня: цитата на английском + перевод на русский.
    Только настоящие цитаты с точным источником. Английский текст — дословно из перевода, указанного в tr
    (сверено 01.12.2026 по Wikiquote, Wikisource, MIT Classics). Перевод на русский — наш, с английского.
    Многоточие в начале или конце значит, что цитата взята из середины фразы. */
@@ -4532,7 +4569,7 @@
 })();
 
 /* ===== js/backgrounds.js ===== */
-/* MERCY · фоны приложения (Настройки → Оформление → Фон).
+/* Polly · фоны приложения (Настройки → Оформление → Фон).
    Все фоны нарисованы кодом (SVG) — свои, в стиле примеров пользователя: город, неоновая волна, абстрактные линии,
    полигоны, эквалайзер, фиолетовый свет, сеть, «матрица», плексус, плюс минималистичные. Без чужих картинок и без интернета. */
 (function () {
@@ -4784,8 +4821,70 @@
   };
 })();
 
+/* ===== js/music.js ===== */
+/* Polly · музыка для учёбы: встроенные видео YouTube вперемешку.
+   Файлы музыки на сайт не копируются (авторские права) — играет сам YouTube,
+   каждый раз случайный трек и случайное место. Плеер живёт поверх всех разделов, музыка не прерывается. */
+(function () {
+  'use strict';
+  const L = window.L;
+  const TRACKS = [
+    { id: '_rVFi0u8lIo', len: 3600, title: '«What Is Left of Me?» — Until I Fade' },
+    { id: 'mQoJXb816E4', len: 8881, title: '«maybe winter feels less lonely when the snow keeps falling…» — yoru' },
+  ];
+  let wrap, frame, label, open = false, last = -1;
+
+  function pick() {
+    // случайный трек, по возможности не тот же, что играл только что
+    let i = Math.floor(Math.random() * TRACKS.length);
+    if (TRACKS.length > 1 && i === last) i = (i + 1) % TRACKS.length;
+    last = i;
+    const t = TRACKS[i];
+    return { t, start: Math.floor(Math.random() * Math.max(1, t.len - 300)) };
+  }
+  function play() {
+    const { t, start } = pick();
+    frame.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${t.id}?autoplay=1&start=${start}&loop=1&playlist=${t.id}&playsinline=1&rel=0" title="Музыка для учёбы" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+    label.textContent = t.title;
+    wrap.classList.add('playing');
+  }
+  function stop() { frame.innerHTML = ''; wrap.classList.remove('playing'); }
+  function toggle() { open = !open; wrap.classList.toggle('open', open); }
+
+  function init() {
+    wrap = document.createElement('div');
+    wrap.className = 'music';
+    wrap.innerHTML = `
+      <div class="music-panel" role="dialog" aria-label="Музыка для учёбы">
+        <div class="music-head"><b>🎧 Музыка для учёбы</b><span class="grow"></span>
+          <button type="button" class="icon-btn" data-m="close" title="Свернуть" aria-label="Свернуть">✕</button></div>
+        <div class="music-frame"></div>
+        <div class="music-actions">
+          <button type="button" class="btn sm primary" data-m="play">▶ Включить</button>
+          <button type="button" class="btn sm" data-m="shuffle" title="Другой трек или другое место">🔀 Перемешать</button>
+          <button type="button" class="btn sm" data-m="stop">■ Стоп</button>
+        </div>
+        <p class="hint music-now">${TRACKS.length} трека с YouTube вперемешку, каждый раз с нового места.</p>
+      </div>
+      <button type="button" class="music-fab" data-m="toggle" title="Музыка для учёбы" aria-label="Музыка для учёбы">🎧</button>`;
+    document.body.appendChild(wrap);
+    frame = wrap.querySelector('.music-frame');
+    label = wrap.querySelector('.music-now');
+    wrap.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-m]');
+      if (!b) return;
+      const m = b.dataset.m;
+      if (m === 'toggle' || m === 'close') toggle();
+      else if (m === 'play' || m === 'shuffle') play();
+      else if (m === 'stop') stop();
+    });
+  }
+
+  L.music = { init };
+})();
+
 /* ===== js/main.js ===== */
-/* MERCY (бывшая Lingua) · запуск: навигация по разделам, тема, значки в меню */
+/* Polly (бывшая Lingua) · запуск: навигация по разделам, тема, значки в меню */
 (function () {
   'use strict';
   const L = window.L;
@@ -4806,7 +4905,7 @@
     const b = document.getElementById('navDue');
     b.hidden = !n;
     b.textContent = n > 99 ? '99+' : String(n);
-    // серия дней — наверху, под MERCY
+    // серия дней — наверху, под Polly
     const st = L.streak();
     const todayOn = L.dayActive(L.today());
     document.getElementById('navStreak').innerHTML =
@@ -4850,6 +4949,16 @@
     L.on('sync', L.updateNav);
     L.sync.init();
     L.wisdom.init();
+    L.music.init();
+
+    // Ссылка-приглашение вида …/?invite=КОД: код сохраняется, и ИИ работает без своего ключа
+    const inv = new URLSearchParams(location.search).get('invite');
+    if (inv) {
+      L.state.settings.invite = inv.trim();
+      L.saveSettings();
+      history.replaceState(null, '', location.pathname + location.hash);
+      setTimeout(() => L.toast('Добро пожаловать в Polly! ИИ уже подключён — свой ключ не нужен ✅', 'ok', 5000), 600);
+    }
 
     // Кнопки «озвучить» у записей в любом разделе
     document.addEventListener('click', (e) => {
